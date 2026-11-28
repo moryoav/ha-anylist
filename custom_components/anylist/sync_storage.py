@@ -6,9 +6,10 @@ import asyncio
 from hashlib import sha256
 import math
 import time
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.storage import Store
 
 from .client import (
@@ -21,6 +22,18 @@ from .const import ANYLIST_LOGIN_TIMEOUT, DOMAIN
 from .sync import SyncGate
 
 _STORES = f"{DOMAIN}_sync_stores"
+_PENDING_CREATION_TTL = 24 * 60 * 60
+
+
+class PendingCreation(TypedDict):
+    """A creation attempt with its request keys, observed IDs, and expiry."""
+
+    values: list[str]
+    aliases: list[str]
+    expires_at: float
+    observed_ids: list[str]
+    completed: NotRequired[bool]
+    unconfirmed_filter_key: NotRequired[str]
 
 
 class AnyListSyncStore:
@@ -43,6 +56,150 @@ class AnyListSyncStore:
         self._account_store: AnyListSyncStore | None = None
         self._loaded = False
         self._load_lock = asyncio.Lock()
+        self._pending_creations: Store[dict[str, PendingCreation | list[str]]] = Store(
+            hass, 1, f"{DOMAIN}.pending_creations.{key}", private=True, atomic_writes=True
+        )
+        self._creation_lock = asyncio.Lock()
+
+    async def _async_load_pending_creations(self) -> dict[str, PendingCreation]:
+        """Drop completed and expired attempts and load older records."""
+        records = await self._pending_creations.async_load() or {}
+        now = time.time()
+        default_expiry = now + _PENDING_CREATION_TTL
+        active: dict[str, PendingCreation] = {}
+        for key, saved in records.items():
+            if isinstance(saved, list):
+                record = PendingCreation(
+                    values=saved, aliases=[], expires_at=default_expiry, observed_ids=[]
+                )
+            elif saved.get("completed"):
+                continue
+            else:
+                record = PendingCreation(
+                    values=saved["values"],
+                    aliases=saved["aliases"],
+                    expires_at=saved.get("expires_at", default_expiry),
+                    observed_ids=saved.get("observed_ids", []),
+                )
+                if "unconfirmed_filter_key" in saved:
+                    record["unconfirmed_filter_key"] = saved["unconfirmed_filter_key"]
+            if record["expires_at"] > now:
+                active[key] = record
+        if active != records:
+            await self._async_write_pending_creations(active)
+        return active
+
+    async def _async_write_pending_creations(
+        self, records: dict[str, PendingCreation]
+    ) -> bool:
+        """Verify that a creation state change made it to Home Assistant storage."""
+        if self.hass.is_stopping:
+            return False
+        try:
+            await self._pending_creations.async_save(dict(records))
+            return await self._pending_creations.async_load() == records
+        except (HomeAssistantError, OSError):
+            return False
+
+    async def async_get_pending_creation(self, key: str) -> PendingCreation | None:
+        """Read an unfinished creation independently of the sync snapshots."""
+        async with self._creation_lock:
+            records = await self._async_load_pending_creations()
+            return records.get(key)
+
+    async def async_match_pending_creation(
+        self, keys: tuple[str, ...]
+    ) -> tuple[str, PendingCreation] | None:
+        """Find one retry by any of its request keys, including its original key."""
+        async with self._creation_lock:
+            records = await self._async_load_pending_creations()
+            matches = [
+                (key, record)
+                for key, record in records.items()
+                if key in keys or any(alias in keys for alias in record["aliases"])
+            ]
+        if len(matches) > 1:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="item_retry_ambiguous"
+            )
+        return matches[0] if matches else None
+
+    async def async_set_pending_creation(
+        self,
+        key: str,
+        values: list[str] | None,
+        *,
+        aliases: tuple[str, ...] = (),
+        observed_ids: tuple[str, ...] = (),
+        unconfirmed_filter_key: str | None = None,
+    ) -> None:
+        """Save a creation's identity and confirmed IDs, or clear the attempt."""
+        async with self._creation_lock:
+            records = await self._async_load_pending_creations()
+            previous = records.get(key)
+            record = None
+            if values is not None:
+                record = PendingCreation(
+                    values=values,
+                    aliases=list(aliases),
+                    expires_at=time.time() + _PENDING_CREATION_TTL,
+                    observed_ids=sorted(observed_ids),
+                )
+                if previous is not None and previous["values"] == values:
+                    record["expires_at"] = previous["expires_at"]
+                    record["observed_ids"] = sorted(
+                        {*previous["observed_ids"], *observed_ids}
+                    )
+                    unconfirmed_filter_key = previous.get(
+                        "unconfirmed_filter_key", unconfirmed_filter_key
+                    )
+                if unconfirmed_filter_key is not None:
+                    record["unconfirmed_filter_key"] = unconfirmed_filter_key
+            if previous == record:
+                return
+            if record is None:
+                records.pop(key)
+            else:
+                records[key] = record
+            if not await self._async_write_pending_creations(records):
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="creation_state_save_failed",
+                )
+
+    async def async_finish_pending_creation(
+        self, key: str, *, observed_ids: tuple[str, ...] = ()
+    ) -> None:
+        """Record observed IDs before retiring an attempt."""
+        storage_error = None
+        try:
+            async with self._creation_lock:
+                records = await self._async_load_pending_creations()
+                record = records.get(key)
+                if record is None:
+                    return
+                observed = sorted({*record["observed_ids"], *observed_ids})
+                if observed != record["observed_ids"]:
+                    record = {**record, "observed_ids": observed}
+                    records[key] = record
+                    await self._async_write_pending_creations(records)
+                records.pop(key)
+                if await self._async_write_pending_creations(records):
+                    return
+                records[key] = {**record, "completed": True}
+                if await self._async_write_pending_creations(records):
+                    return
+        except (HomeAssistantError, OSError) as err:
+            storage_error = err
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="creation_completion_save_failed",
+        ) from storage_error
+
+    async def async_remove_pending_creations(self) -> None:
+        """Remove unfinished creations when the user removes the integration."""
+        async with self._creation_lock:
+            await self._pending_creations.async_remove()
 
     async def async_load(self) -> None:
         """Load once, retaining cooldowns even if a resource cache is unusable."""
@@ -198,6 +355,7 @@ async def async_remove_sync_store(
 ) -> None:
     """Remove account contents while retaining an unexpired server cooldown."""
     store = await async_get_sync_store(hass, email, account_id=account_id)
+    await store.async_remove_pending_creations()
     if store.gate.until > time.time():
         await store.async_save({"version": 1, "resources": {}})
     else:

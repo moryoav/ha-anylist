@@ -60,7 +60,7 @@ def test_inline_custom_category(
     assert set(attrs) == {
         "items_signature", "items_signature_raw",
         "items_by_category", "items_by_category_signature",
-        "available_categories",
+        "available_categories", "available_stores",
     }
     [tech] = [value for value in attrs["available_categories"] if value["id"] == "category-tech"]
     assert tech["total_count"] == 1

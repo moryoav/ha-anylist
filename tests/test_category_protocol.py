@@ -167,7 +167,9 @@ def test_parser_rejects_categories_outside_their_container_set():
     raw_data = api._field_string(1, "list-a") + api._field_message(
         7, api._field_message(1, raw_group)
     )
-    list_id, categories, assignments, sets = api._parse_list_category_data(raw_data)
+    list_id, categories, assignments, sets = api._parse_list_category_data(
+        api._parse_fields(raw_data)
+    )
     assert list_id == "list-a" and not categories and not assignments
     assert [value.id for value in sets] == ["north"]
 
@@ -248,7 +250,7 @@ def test_new_item_uses_native_assignment_identity():
 
 @pytest.mark.parametrize("with_details", [False, True])
 def test_category_update_preserves_other_sets_and_every_other_field(with_details):
-    """Send the native operation without resetting checked state or metadata."""
+    """Batch supplied fields while preserving unrelated category and item data."""
     client = authenticated_client()
     original = original_item()
     client.read_snapshot = lambda: user_data(original)
@@ -262,10 +264,11 @@ def test_category_update_preserves_other_sets_and_every_other_field(with_details
         "4" if with_details else None,
         "New notes" if with_details else None,
         "Keep notes",
+        store_ids=["store-b"] if with_details else None,
     )
     assert len(requests) == 1
     operations = api._all_values(api._parse_fields(requests[0][1]), 1)
-    assert len(operations) == (3 if with_details else 1)
+    assert len(operations) == (5 if with_details else 1)
     operation = api._parse_fields(operations[0])
     metadata = api._parse_fields(api._first_value(operation, 1))
     assert api._first_string(metadata, 2) == "update-list-item-category-assignment"
@@ -279,6 +282,14 @@ def test_category_update_preserves_other_sets_and_every_other_field(with_details
     assert api._first_string(first, 3) == "north-tools"
     assert api._first_string(first, 88) == "future assignment metadata"
     assert api._first_bool(updated, 6)
+    if with_details:
+        for raw, handler, store in zip(
+            operations[-2:], ("remove", "add"), ("store-a", "store-b"), strict=True
+        ):
+            membership = api._parse_fields(raw)
+            metadata = api._parse_fields(api._first_value(membership, 1))
+            assert api._first_string(metadata, 2) == f"{handler}-list-item-store-id"
+            assert api._first_string(membership, 4) == store
 
 
 def test_assignment_is_appended_when_missing_and_foreign_categories_are_rejected():

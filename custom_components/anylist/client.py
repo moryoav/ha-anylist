@@ -7,6 +7,7 @@ the wire format used by anylist_rs.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from email.utils import parsedate_to_datetime
 from functools import wraps
@@ -24,6 +25,9 @@ from urllib import error as urlerror
 from urllib import request
 from urllib.parse import urlsplit
 import uuid
+
+from .category import normalize_item_name
+from .category_catalog import CategorySelectionError, select_category
 
 try:
     from .const import ANYLIST_LOGIN_TIMEOUT, ANYLIST_REQUEST_TIMEOUT
@@ -51,6 +55,7 @@ _NEW_ITEM_POSITION_VALUES = {NEW_ITEM_POSITION_BOTTOM: 0, NEW_ITEM_POSITION_TOP:
 _USER_SORT_ORDER_ALPHABETICAL = "ALListItemSortOrderAlphabetical"
 
 _T = TypeVar("_T")
+_CategorySelector = tuple[str | None, str | None, str | None]
 _CALL_CONTEXT = threading.local()
 
 
@@ -78,6 +83,27 @@ class AnyListHTTPError(AnyListError):
 
 class AnyListNotFoundError(AnyListError):
     """Raised when a requested AnyList object is not found."""
+
+
+class AnyListStoreExistsError(AnyListError):
+    """Raised when a store name is taken on the target list."""
+
+
+class AnyListStoreSelectionChangedError(AnyListError):
+    """Raised when submitted store names no longer identify the expected stores."""
+
+
+class AnyListItemNameChangedError(AnyListError):
+    """Raised when an item no longer matches its pending add's name."""
+
+
+class AnyListItemConfirmationError(AnyListError):
+    """Raised when a guarded item does not have the expected assignments."""
+
+    def __init__(self, reason: str) -> None:
+        """Keep the action's translation key with the client error."""
+        super().__init__(reason)
+        self.reason = reason
 
 
 class AnyListCollectionError(AnyListError):
@@ -127,7 +153,7 @@ class ItemCategoryAssignment:
 
 @dataclass(slots=True)
 class ListItem:
-    """A shopping list item."""
+    """A shopping list item with IDs for its assigned stores."""
 
     id: str
     list_id: str
@@ -140,11 +166,21 @@ class ListItem:
     user_id: str | None = None
     product_upc: str | None = None
     category_assignments: list[ItemCategoryAssignment] = field(default_factory=list)
+    store_ids: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ListStoreFilter:
+    """The store memberships and visibility settings of an AnyList filter."""
+
+    store_ids: list[str]
+    includes_unassigned_items: bool = False
+    shows_all_items: bool = False
 
 
 @dataclass(slots=True)
 class ShoppingList:
-    """A shopping list."""
+    """A shopping list with its store names and filters indexed by AnyList ID."""
 
     id: str
     name: str
@@ -157,6 +193,8 @@ class ShoppingList:
     sort_order_is_set: bool = False
     new_item_position: str = NEW_ITEM_POSITION_BOTTOM
     category_sets: list[CategorySet] = field(default_factory=list)
+    stores: dict[str, str] = field(default_factory=dict)
+    store_filters: dict[str, ListStoreFilter] = field(default_factory=dict)
 
 
 def inserts_new_items_at_top(shopping_list: Any) -> bool:
@@ -328,6 +366,11 @@ def _generate_id() -> str:
     return uuid.uuid4().hex
 
 
+def new_store_ids() -> tuple[str, str]:
+    """Allocate the store and filter IDs before either record is written."""
+    return _generate_id(), _generate_id()
+
+
 def _current_timestamp() -> float:
     """Return seconds since the Unix epoch."""
     return time.time()
@@ -478,6 +521,15 @@ def _first_int(fields: dict[int, list[tuple[int, Any]]], number: int) -> int | N
     return None
 
 
+def _string_values(fields: dict[int, list[tuple[int, Any]]], number: int) -> list[str]:
+    """Read the nonempty strings in a repeated protobuf field."""
+    return [
+        raw.decode("utf-8", errors="replace")
+        for raw in _all_values(fields, number)
+        if isinstance(raw, bytes) and raw
+    ]
+
+
 def _parse_list_item(data: bytes, fallback_list_id: str | None = None) -> ListItem | None:
     """Parse a PBListItem."""
     fields = _parse_fields(data)
@@ -507,6 +559,7 @@ def _parse_list_item(data: bytes, fallback_list_id: str | None = None) -> ListIt
         user_id=_first_string(fields, 12),
         product_upc=_first_string(fields, 30),
         category_assignments=category_assignments,
+        store_ids=_string_values(fields, 16),
     )
 
 
@@ -592,10 +645,9 @@ def _parse_item_category_assignment(
 
 
 def _parse_list_category_data(
-    data: bytes,
+    fields: dict[int, list[tuple[int, Any]]],
 ) -> tuple[str | None, list[ListCategory], list[ItemCategoryAssignment], list[CategorySet]]:
     """Parse category data attached to shopping lists."""
-    fields = _parse_fields(data)
     list_id = _first_string(fields, 1)
     categories: list[ListCategory] = []
     assignments: list[ItemCategoryAssignment] = []
@@ -661,6 +713,90 @@ def _parse_list_category_data(
         assignments.append(assignment)
 
     return list_id, categories, assignments, category_sets
+
+
+def _list_store_records(
+    fields: dict[int, list[tuple[int, Any]]], number: int, list_id: str
+) -> dict[str, dict[int, list[tuple[int, Any]]]]:
+    """Index the store or filter records belonging to this shopping list."""
+    records = {}
+    for raw in _all_values(fields, number):
+        if not isinstance(raw, bytes):
+            continue
+        record = _parse_fields(raw)
+        identifier = _first_string(record, 1)
+        if identifier and (_first_string(record, 3) or list_id) == list_id:
+            records[identifier] = record
+    return records
+
+
+def _list_store_names(
+    fields: dict[int, list[tuple[int, Any]]], list_id: str
+) -> dict[str, str]:
+    """Read the named stores in one shopping list's metadata."""
+    return {
+        store_id: name
+        for store_id, record in _list_store_records(fields, 9, list_id).items()
+        if (name := _first_string(record, 4))
+    }
+
+
+def _find_list_metadata(
+    fields: dict[int, list[tuple[int, Any]]], list_id: str
+) -> dict[int, list[tuple[int, Any]]]:
+    """Find the list's metadata in a merged shopping list response."""
+    for raw in _all_values(fields, 6):
+        if isinstance(raw, bytes):
+            metadata = _parse_fields(raw)
+            if _first_string(metadata, 1) == list_id:
+                return metadata
+    return {}
+
+
+def _check_list_store_selection(
+    fields: dict[int, list[tuple[int, Any]]],
+    list_id: str,
+    store_ids: Sequence[str] | None,
+    store_names: Sequence[str],
+) -> None:
+    """Require each submitted store name to match its selected ID in this snapshot."""
+    stores = _list_store_names(_find_list_metadata(fields, list_id), list_id)
+    matches = [
+        [identifier for identifier, name in stores.items() if name == requested]
+        for requested in dict.fromkeys(store_names)
+    ]
+    if matches != [[identifier] for identifier in store_ids or ()]:
+        raise AnyListStoreSelectionChangedError(
+            "The selected stores changed before writing the item"
+        )
+
+
+def _check_item_category_selection(
+    fields: dict[int, list[tuple[int, Any]]],
+    list_id: str,
+    item: dict[int, list[tuple[int, Any]]],
+    category_selector: _CategorySelector,
+) -> None:
+    """Resolve the submitted category and require its assignment in this snapshot."""
+    _, categories, _, category_sets = _parse_list_category_data(
+        _find_list_metadata(fields, list_id)
+    )
+    catalog = ShoppingList(list_id, "", categories=categories, category_sets=category_sets)
+    name, category_id, category_set_id = category_selector
+    try:
+        expected = select_category(
+            catalog, name=name, category_id=category_id, category_set_id=category_set_id
+        )
+    except CategorySelectionError as err:
+        raise AnyListItemConfirmationError("item_category_unconfirmed") from err
+    if not any(
+        assignment.category_group_id == expected.category_group_id
+        and assignment.category_id == expected.id
+        for raw in _all_values(item, 20)
+        if isinstance(raw, bytes)
+        and (assignment := _parse_item_category_assignment(raw)) is not None
+    ):
+        raise AnyListItemConfirmationError("item_category_unconfirmed")
 
 
 def _parse_shopping_list(data: bytes) -> ShoppingList | None:
@@ -742,12 +878,13 @@ def _parse_shopping_lists_response(data: bytes) -> list[ShoppingList]:
     ]
     lists_by_id = {shopping_list.id: shopping_list for shopping_list in shopping_lists}
 
-    for raw_category_data in _all_values(fields, 6):
-        if not isinstance(raw_category_data, bytes):
+    for raw_list_data in _all_values(fields, 6):
+        if not isinstance(raw_list_data, bytes):
             continue
 
+        list_data = _parse_fields(raw_list_data)
         list_id, categories, assignments, category_sets = _parse_list_category_data(
-            raw_category_data
+            list_data
         )
         if list_id is None or list_id not in lists_by_id:
             continue
@@ -756,6 +893,15 @@ def _parse_shopping_lists_response(data: bytes) -> list[ShoppingList]:
         shopping_list.categories = categories
         shopping_list.category_assignments = assignments
         shopping_list.category_sets = category_sets
+        shopping_list.stores = _list_store_names(list_data, list_id)
+        shopping_list.store_filters = {
+            filter_id: ListStoreFilter(
+                store_ids=_string_values(record, 5),
+                includes_unassigned_items=_first_bool(record, 6),
+                shows_all_items=_first_bool(record, 9),
+            )
+            for filter_id, record in _list_store_records(list_data, 11, list_id).items()
+        }
 
     return shopping_lists
 
@@ -1055,6 +1201,7 @@ def _pb_list_item(
     category_assignment: ItemCategoryAssignment | None = None,
     product_upc: str | None = None,
     category_assignments: list[ItemCategoryAssignment] | None = None,
+    store_ids: Sequence[str] = (),
 ) -> bytes:
     """Build PBListItem."""
     return b"".join(
@@ -1070,6 +1217,7 @@ def _pb_list_item(
             _field_string(11, category),
             _field_string(12, user_id),
             _field_string(13, category_match_id),
+            b"".join(_field_string(16, store_id) for store_id in store_ids),
             _field_int32(17, 0),
             b"".join(
                 _field_message(20, _pb_list_item_category_assignment(assignment))
@@ -1096,6 +1244,8 @@ def _pb_list_operation(
     shopping_list: bytes | None = None,
     operation_class: int = 0,
     updated_category: bytes | None = None,
+    updated_store: bytes | None = None,
+    updated_store_filter: bytes | None = None,
 ) -> bytes:
     """Build PBListOperation."""
     return b"".join(
@@ -1112,6 +1262,8 @@ def _pb_list_operation(
             _field_string(5, original_value),
             _field_message(6, list_item),
             _field_message(7, shopping_list),
+            _field_message(10, updated_store),
+            _field_message(13, updated_store_filter),
             _field_message(17, updated_category),
         )
     )
@@ -1617,12 +1769,15 @@ class AnyListClient:
         category: str | None = None,
         category_assignment: ItemCategoryAssignment | None = None,
         at_top: bool = False,
+        store_ids: Sequence[str] = (),
+        item_id: str | None = None,
     ) -> tuple[bytes, ListItem]:
         """Build one add operation and its item without sending a request."""
         category_match_id = (
             category_assignment.category_match_id if category_assignment else category
         )
-        item_id = _generate_id()
+        if item_id is None:
+            item_id = _generate_id()
         item = _pb_list_item(
             item_id=item_id,
             list_id=list_id,
@@ -1634,6 +1789,7 @@ class AnyListClient:
             category=category,
             category_match_id=category_match_id,
             category_assignment=category_assignment,
+            store_ids=store_ids,
         )
         operation = _pb_list_operation(
             handler_id="add-shopping-list-item",
@@ -1660,6 +1816,7 @@ class AnyListClient:
             category_assignment=category_assignment,
             user_id=self._user_id,
             category_assignments=[category_assignment] if category_assignment else [],
+            store_ids=list(store_ids),
         )
 
     @_serialized
@@ -1672,10 +1829,24 @@ class AnyListClient:
         category: str | None = None,
         category_assignment: ItemCategoryAssignment | None = None,
         at_top: bool = False,
+        store_ids: Sequence[str] = (),
+        item_id: str | None = None,
+        store_names: Sequence[str] | None = None,
     ) -> ListItem:
-        """Add an item with details and the list's requested insertion position."""
+        """Add an item after confirming any supplied store selection."""
+        if store_names is not None and (store_names or store_ids):
+            fields = _parse_fields(self._read_resource("lists", force_refresh=True))
+            _check_list_store_selection(fields, list_id, store_ids, store_names)
         operation, item = self._build_item_add(
-            list_id, name, quantity, details, category, category_assignment, at_top
+            list_id,
+            name,
+            quantity,
+            details,
+            category,
+            category_assignment,
+            at_top,
+            store_ids,
+            item_id,
         )
         self.post("data/shopping-lists/update", _pb_list_operation_list([operation]))
         return item
@@ -1688,8 +1859,11 @@ class AnyListClient:
         quantity: str | None = None,
         details: str | None = None,
         at_top: bool = False,
+        store_ids: Sequence[str] = (),
+        item_id: str | None = None,
+        store_names: Sequence[str] | None = None,
     ) -> ListItem:
-        """Create an item with an exact category and the native per-set identity."""
+        """Create an item with an exact per-set category and optional stores."""
         if category.list_id != list_id:
             raise AnyListError("The selected category belongs to another list")
         return self.add_item_with_details(
@@ -1700,6 +1874,9 @@ class AnyListClient:
             category.match_id or "other",
             _assignment_for_category(category),
             at_top,
+            store_ids,
+            item_id,
+            store_names,
         )
 
     @_serialized
@@ -1744,6 +1921,94 @@ class AnyListClient:
         return category
 
     @_serialized
+    def create_store(
+        self, list_id: str, name: str, ids: tuple[str, str], observed_ids: Sequence[str] = ()
+    ) -> bool:
+        """Revalidate a store and filter reservation and report whether it needed a write."""
+        if not list_id or not name.strip():
+            raise AnyListError("A list and store name are required")
+
+        # Revalidate under the account lock before computing either position.
+        lists = _parse_fields(self._read_resource("lists", force_refresh=True))
+        list_data = {}
+        for raw in _all_values(lists, 6):
+            if not isinstance(raw, bytes):
+                continue
+            record = _parse_fields(raw)
+            if _first_string(record, 1) == list_id:
+                list_data = record
+                break
+
+        stores = _list_store_records(list_data, 9, list_id)
+        filters = _list_store_records(list_data, 11, list_id)
+        store_id, filter_id = ids
+        saved_store = stores.get(store_id)
+        if saved_store is None and store_id in observed_ids:
+            raise AnyListError("The saved AnyList store was removed. Repeat the action to use fresh IDs")
+        if saved_store is not None and _first_string(saved_store, 4) != name:
+            raise AnyListError("The previously created store has a different name")
+        normalized_name = normalize_item_name(name)
+        if any(
+            identifier != store_id
+            and normalize_item_name(_first_string(record, 4)) == normalized_name
+            for identifier, record in stores.items()
+        ):
+            raise AnyListStoreExistsError("A store with that name already exists")
+
+        if saved_store is not None and any(
+            store_id in _string_values(record, 5) and not _first_bool(record, 9)
+            for record in filters.values()
+        ):
+            return False
+        if filter_id in observed_ids and filter_id not in filters:
+            raise AnyListError("The saved AnyList filter was removed. Repeat the action to use a fresh ID")
+
+        operations = []
+        if saved_store is None:
+            store_index = 1 + max(
+                (_first_int(value, 5) or 0 for value in stores.values()), default=-1
+            )
+            store = (
+                _field_string(1, store_id)
+                + _field_string(3, list_id)
+                + _field_string(4, name)
+                + _field_int32(5, store_index)
+            )
+            operations.append(
+                _pb_list_operation(
+                    handler_id="new-store",
+                    user_id=self._user_id,
+                    list_id=list_id,
+                    operation_class=1,
+                    updated_store=store,
+                )
+            )
+        if filter_id not in filters:
+            filter_index = 1 + max(
+                (_first_int(value, 7) or 0 for value in filters.values()), default=-1
+            )
+            store_filter = (
+                _field_string(1, filter_id)
+                + _field_string(3, list_id)
+                + _field_string(4, f"{name} Items")
+                + _field_string(5, store_id)
+                + _field_bool(6, False)
+                + _field_int32(7, filter_index)
+            )
+            operations.append(
+                _pb_list_operation(
+                    handler_id="new-store-filter",
+                    user_id=self._user_id,
+                    list_id=list_id,
+                    operation_class=2,
+                    updated_store_filter=store_filter,
+                )
+            )
+        if operations:
+            self.post("data/shopping-lists/update-v2", _pb_list_operation_list(operations))
+        return bool(operations)
+
+    @_serialized
     def update_item_details(
         self,
         list_id: str,
@@ -1751,15 +2016,28 @@ class AnyListClient:
         quantity: str | None = None,
         details: str | None = None,
         original_details: str | None = None,
+        store_ids: Sequence[str] | None = None,
+        store_names: Sequence[str] | None = None,
+        expected_item_name: str | None = None,
     ) -> None:
-        """Change only supplied quantity/notes fields; empty strings clear them.
+        """Change supplied quantity, notes, or store membership in one request.
 
-        These are the web app's field-specific operations. Avoid rebuilding a
-        whole item, which could reset its checked state or discard metadata.
+        Empty strings clear quantity or notes. An empty sequence clears stores.
+        When supplied, store names must still identify the requested store IDs.
+        A supplied item name guards retry writes against a concurrent rename.
+        Use the web app's field-specific operations to preserve other item data.
         """
         operations = self._item_detail_operations(
             list_id, item_id, quantity, details, original_details
         )
+        if store_ids is not None or expected_item_name is not None:
+            item = self._find_raw_list_item(
+                list_id, item_id, store_ids, store_names, expected_item_name
+            )
+            if store_ids is not None:
+                operations.extend(
+                    self._item_store_operations(list_id, item_id, _parse_fields(item), store_ids)
+                )
         if operations:
             self.post("data/shopping-lists/update", _pb_list_operation_list(operations))
 
@@ -1798,6 +2076,32 @@ class AnyListClient:
             ))
         return operations
 
+    def _item_store_operations(
+        self,
+        list_id: str,
+        item_id: str,
+        item: dict[int, list[tuple[int, Any]]],
+        store_ids: Sequence[str],
+    ) -> list[bytes]:
+        """Build the dedicated operations for store memberships that change."""
+        current = set(_string_values(item, 16))
+        requested = set(store_ids)
+        changes = (
+            ("remove-list-item-store-id", current - requested),
+            ("add-list-item-store-id", requested - current),
+        )
+        return [
+            _pb_list_operation(
+                handler_id=handler_id,
+                user_id=self._user_id,
+                list_id=list_id,
+                list_item_id=item_id,
+                updated_value=store_id,
+            )
+            for handler_id, changed_ids in changes
+            for store_id in sorted(changed_ids)
+        ]
+
     @_serialized
     def update_item_category(
         self,
@@ -1807,16 +2111,25 @@ class AnyListClient:
         quantity: str | None = None,
         details: str | None = None,
         original_details: str | None = None,
+        store_ids: Sequence[str] | None = None,
+        store_names: Sequence[str] | None = None,
+        expected_item_name: str | None = None,
     ) -> None:
-        """Change one set's assignment, preserving every other item field.
+        """Change one category assignment and any other supplied item fields.
 
         The web client sends a complete, freshly read ListItem to its dedicated
         update-list-item-category-assignment handler. Retain all unknown fields
         and all other sets' assignments instead of rebuilding a partial item.
+        When supplied, store names must still identify the requested store IDs.
+        A supplied item name guards retry writes against a concurrent rename.
         """
         if category.list_id != list_id:
             raise AnyListError("The selected category belongs to another list")
-        item = _parse_fields(self._find_raw_list_item(list_id, item_id))
+        item = _parse_fields(
+            self._find_raw_list_item(
+                list_id, item_id, store_ids, store_names, expected_item_name
+            )
+        )
         assignment = _pb_list_item_category_assignment(_assignment_for_category(category))
         assert assignment is not None
         assignments = []
@@ -1850,13 +2163,27 @@ class AnyListClient:
                 list_id, item_id, quantity, details, original_details
             )
         )
+        if store_ids is not None:
+            operations.extend(
+                self._item_store_operations(list_id, item_id, item, store_ids)
+            )
         self.post("data/shopping-lists/update", _pb_list_operation_list(operations))
 
-    def _find_raw_list_item(self, list_id: str, item_id: str) -> bytes:
-        """Read the authoritative item protobuf before preserving its metadata."""
+    def _find_raw_list_item(
+        self,
+        list_id: str,
+        item_id: str,
+        store_ids: Sequence[str] | None = None,
+        store_names: Sequence[str] | None = None,
+        expected_item_name: str | None = None,
+        category_selector: _CategorySelector | None = None,
+    ) -> bytes:
+        """Read the item protobuf and verify the supplied selections in that snapshot."""
         response = self._read_resource("lists", force_refresh=True)
         if response:
             fields = _parse_fields(response)
+            if store_names is not None:
+                _check_list_store_selection(fields, list_id, store_ids, store_names)
             for raw_list in _all_values(fields, 1) + _all_values(fields, 2):
                 if not isinstance(raw_list, bytes):
                     continue
@@ -1864,14 +2191,22 @@ class AnyListClient:
                 if _first_string(shopping_list, 1) != list_id:
                     continue
                 for raw_item in _all_values(shopping_list, 4):
+                    if not isinstance(raw_item, bytes):
+                        continue
+                    item = _parse_fields(raw_item)
+                    if _first_string(item, 1) != item_id:
+                        continue
                     if (
-                        isinstance(raw_item, bytes)
-                        and _first_string(_parse_fields(raw_item), 1) == item_id
+                        expected_item_name is not None
+                        and (_first_string(item, 4) or "").lower() != expected_item_name.lower()
                     ):
-                        return raw_item
-        raise AnyListNotFoundError(
-            "The AnyList item was not found before changing its category"
-        )
+                        raise AnyListItemNameChangedError(
+                            "The item was renamed before the pending update"
+                        )
+                    if category_selector is not None:
+                        _check_item_category_selection(fields, list_id, item, category_selector)
+                    return raw_item
+        raise AnyListNotFoundError("The AnyList item was not found before updating it")
 
     @_serialized
     def update_item(
@@ -2001,8 +2336,28 @@ class AnyListClient:
         """Check off a list item."""
         self._set_item_checked(list_id, item_id, True)
 
-    def uncheck_item(self, list_id: str, item_id: str) -> None:
-        """Uncheck a list item."""
+    @_serialized
+    def uncheck_item(
+        self,
+        list_id: str,
+        item_id: str,
+        expected_item_name: str | None = None,
+        store_ids: Sequence[str] | None = None,
+        store_names: Sequence[str] | None = None,
+        category_selector: _CategorySelector | None = None,
+    ) -> None:
+        """Uncheck a list item after verifying any requested retry details."""
+        if any(
+            value is not None
+            for value in (expected_item_name, store_ids, store_names, category_selector)
+        ):
+            item = _parse_fields(
+                self._find_raw_list_item(
+                    list_id, item_id, store_ids, store_names, expected_item_name, category_selector
+                )
+            )
+            if store_ids is not None and set(_string_values(item, 16)) != set(store_ids):
+                raise AnyListItemConfirmationError("item_stores_unconfirmed")
         self._set_item_checked(list_id, item_id, False)
 
     def delete_item(self, list_id: str, item_id: str) -> None:

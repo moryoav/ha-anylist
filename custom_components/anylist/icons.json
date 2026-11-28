@@ -33,6 +33,9 @@
     "create_category": {
       "service": "mdi:shape-plus"
     },
+    "create_store": {
+      "service": "mdi:store-plus"
+    },
     "get_collections": {
       "service": "mdi:book-multiple"
     },

@@ -128,6 +128,7 @@ Shopping list and recipe actions are available for automations, scripts, and Nod
 
 - `anylist.add_item`
 - `anylist.update_item`
+- `anylist.create_store`
 - `anylist.get_categories`
 - `anylist.create_category`
 - `anylist.refresh`
@@ -183,8 +184,8 @@ data:
 
 `item` accepts an exact, case-sensitive name or the item UID returned by
 `todo.get_items`. If names are duplicated, use the UID to select the intended
-item. Supply at least one of `quantity`, `notes`, `category`, or `category_id`;
-omitted fields stay unchanged.
+item. Supply at least one of `quantity`, `notes`, `category`, `category_id`, or
+`stores`. Omit fields you want to keep.
 To clear a field, pass an empty string, for example `quantity: ""`. Clearing
 quantity does not clear notes, and clearing notes does not clear quantity.
 
@@ -194,6 +195,57 @@ its existing quantity or notes. If several checked items have the same name,
 the add action reports an ambiguity instead of choosing one. Use the update
 action with a UID, and `todo.update_item` to uncheck the selected item if needed.
 New items retain the normal category matching and **Insert New Items** behavior.
+
+### Create and Assign Stores
+
+In the AnyList mobile app, tap the pencil next to an item on the list, open
+**Stores**, then choose **Create a new store**. AnyList creates a filter for that
+store automatically. The app's stores and filters feature requires AnyList
+Complete. [AnyList's store setup guide](https://help.anylist.com/articles/assign-items-to-stores/)
+
+Use `anylist.create_store` to create a store and its matching filter from Home
+Assistant. This example creates **Fish Market** and its **Fish Market Items**
+filter. Choose a unique store name on the selected list.
+
+```yaml
+action: anylist.create_store
+target:
+  entity_id: todo.anylist_groceries
+data:
+  name: Fish Market
+```
+
+The action refreshes the list and confirms both records before returning. With
+an optional response variable, it returns the store's `id` and `name` under
+the target entity ID.
+
+If the action times out or AnyList saves the store without its filter, run the
+action again with the same name within 24 hours. The retry works across Home
+Assistant reloads, ignores capitalization, and completes the missing records.
+It confirms the generated filter, an effective replacement filter, or a filter
+whose settings changed after Home Assistant observed it.
+
+In Home Assistant, find the list's store names in the `available_stores`
+attribute of its to-do entity under **Developer tools → States**. Items in
+`items_by_category` include a `stores` list when they have store assignments.
+
+Pass a single name or a list of exact names from `available_stores` to
+`anylist.add_item` or `anylist.update_item`. Include all the stores you want
+assigned to the item. Use `stores: []` to clear its assignments, or omit
+`stores` to keep them when updating or reusing a checked item.
+
+If adding a new item reports an error after saving the item, repeat the action
+within 24 hours with the same data. The integration uses the saved item to finish
+the store assignment.
+
+```yaml
+action: anylist.update_item
+target:
+  entity_id: todo.anylist_groceries
+data:
+  item: Salmon
+  stores: [Fish Market, Costco]
+```
 
 ### Discover and Choose Categories
 

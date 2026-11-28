@@ -70,6 +70,7 @@ from .const import (
     ATTR_RECIPE_ID,
     ATTR_RECIPE_NAME,
     ATTR_SCALE_FACTOR,
+    ATTR_STORES,
     CONF_EMAIL,
     CONF_MEAL_PLAN_CALENDAR,
     CONF_PASSWORD,
@@ -81,6 +82,7 @@ from .const import (
     SERVICE_ADD_RECIPE_TO_LIST,
     SERVICE_CREATE_RECIPE,
     SERVICE_CREATE_CATEGORY,
+    SERVICE_CREATE_STORE,
     SERVICE_DELETE_RECIPE,
     SERVICE_GET_CATEGORIES,
     SERVICE_GET_COLLECTIONS,
@@ -1116,6 +1118,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Set up the AnyList integration."""
     _async_register_services(hass)
+    store_names_schema = vol.All(vol.Any([cv.string], cv.string), cv.ensure_list)
     async_register_platform_entity_service(
         hass,
         DOMAIN,
@@ -1125,6 +1128,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             vol.Required(ATTR_NAME): cv.string,
             vol.Optional(ATTR_QUANTITY): cv.string,
             vol.Optional(ATTR_NOTES): cv.string,
+            vol.Optional(ATTR_STORES): store_names_schema,
             vol.Exclusive(ATTR_CATEGORY, "category_selector"): cv.string,
             vol.Exclusive(ATTR_CATEGORY_ID, "category_selector"): cv.string,
             vol.Optional(ATTR_CATEGORY_SET_ID): cv.string,
@@ -1140,6 +1144,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             vol.Required(ATTR_ITEM): cv.string,
             vol.Optional(ATTR_QUANTITY): cv.string,
             vol.Optional(ATTR_NOTES): cv.string,
+            vol.Optional(ATTR_STORES): store_names_schema,
             vol.Exclusive(ATTR_CATEGORY, "category_selector"): cv.string,
             vol.Exclusive(ATTR_CATEGORY_ID, "category_selector"): cv.string,
             vol.Optional(ATTR_CATEGORY_SET_ID): cv.string,
@@ -1168,6 +1173,15 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             vol.Optional(ATTR_CATEGORY_SET_ID): cv.string,
         },
         func="async_create_category",
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        SERVICE_CREATE_STORE,
+        entity_domain=Platform.TODO,
+        schema={vol.Required(ATTR_NAME): cv.string},
+        func="async_create_store",
         supports_response=SupportsResponse.OPTIONAL,
     )
     return True

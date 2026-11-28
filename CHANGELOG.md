@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.14.0 - 2026-11-28
+
+- Assign stores with `anylist.add_item` and `anylist.update_item`. Pass a single
+  name or a list from `available_stores`, or pass an empty list to clear the
+  assignments. View each item's stores in `items_by_category`.
+- Create a store and its matching AnyList filter on the selected shopping list
+  with `anylist.create_store`.
+- Resume interrupted store creation and store-aware item adds for up to 24
+  hours, including across Home Assistant restarts. Confirm saved changes and
+  preserve filter edits made in AnyList.
+
 ## 0.13.0 - 2026-11-11
 
 - Replace repeated full-account downloads with conditional shopping-list,

@@ -18,7 +18,7 @@ class CategoryResolution:
 
 
 def normalize_item_name(name: str | None) -> str:
-    """Normalize an item name for category lookup."""
+    """Normalize an AnyList name for comparison."""
     if name is None:
         return ""
     return _WHITESPACE_RE.sub(" ", str(name).strip()).casefold()

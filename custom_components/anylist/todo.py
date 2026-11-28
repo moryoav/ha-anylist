@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import hashlib
 import json
 import logging
@@ -28,13 +29,25 @@ from .category_catalog import (
     serialize_categories,
 )
 from .client import (
+    AnyListItemConfirmationError,
+    AnyListItemNameChangedError,
+    AnyListStoreExistsError,
+    AnyListStoreSelectionChangedError,
+    AnyListTimeoutError,
+    ListCategory,
+    ListItem,
+    ListStoreFilter,
+    ShoppingList,
     SORT_ORDER_ALPHABETICAL,
     SORT_ORDER_MANUAL,
+    _generate_id,
     async_call_with_timeout,
     inserts_new_items_at_top,
+    new_store_ids,
 )
 from .const import ANYLIST_REQUEST_TIMEOUT, DOMAIN
 from .entity import AnyListListEntity, find_shopping_list, selected_list_ids
+from .sync_storage import PendingCreation
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -101,7 +114,7 @@ def _ordered_items(shopping_list: Any) -> list[Any]:
 class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
     """An AnyList shopping list as a Home Assistant todo entity."""
 
-    _unrecorded_attributes = frozenset({"available_categories"})
+    _unrecorded_attributes = frozenset({"available_categories", "available_stores"})
 
     # The list is the main feature of its device and takes the device name.
     _attr_name = None
@@ -169,12 +182,11 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         """Return dynamic attributes for the todo entity."""
         entries: list[str] = []
         items_by_category: list[dict[str, Any]] = []
+        shopping_list = self.shopping_list
+        stores = getattr(shopping_list, "stores", {})
 
-        for shopping_list in self.coordinator.data.get("lists", []):
-            if shopping_list.id != self._list_id:
-                continue
-
-            groups: dict[str, list[dict[str, str]]] = {}
+        if shopping_list is not None:
+            groups: dict[str, list[dict[str, Any]]] = {}
             group_order = self._category_order(shopping_list)
 
             for item in _ordered_items(shopping_list):
@@ -200,17 +212,23 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     if category_name not in group_order:
                         group_order.append(category_name)
 
-                groups[category_name].append(
-                    {
-                        "uid": str(
-                            getattr(item, "id", None)
-                            or getattr(item, "uid", None)
-                            or display_name
-                        ),
-                        "name": display_name,
-                        "status": status,
-                    }
-                )
+                item_state: dict[str, Any] = {
+                    "uid": str(
+                        getattr(item, "id", None)
+                        or getattr(item, "uid", None)
+                        or display_name
+                    ),
+                    "name": display_name,
+                    "status": status,
+                }
+                store_names = {
+                    stores[store_id]
+                    for store_id in getattr(item, "store_ids", ())
+                    if store_id in stores
+                }
+                if store_names:
+                    item_state["stores"] = sorted(store_names)
+                groups[category_name].append(item_state)
 
             if "Uncategorized" in group_order:
                 group_order = [
@@ -225,7 +243,6 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 for category_name in group_order
                 if groups.get(category_name)
             ]
-            break
 
         items_signature_raw = ",".join(sorted(entries))
         items_by_category_raw = json.dumps(
@@ -234,13 +251,13 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             sort_keys=True,
             separators=(",", ":"),
         )
-        current_list = find_shopping_list(self.coordinator, self._list_id)
 
         return {
             "available_categories": (
-                serialize_categories(current_list, include_counts=True)["categories"]
-                if current_list is not None else []
+                serialize_categories(shopping_list, include_counts=True)["categories"]
+                if shopping_list is not None else []
             ),
+            "available_stores": sorted(stores.values()),
             "items_signature": hashlib.sha256(
                 items_signature_raw.encode("utf-8")
             ).hexdigest(),
@@ -319,13 +336,15 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         category: str | None = None,
         category_id: str | None = None,
         category_set_id: str | None = None,
+        stores: list[str] | None = None,
     ) -> None:
-        """Add an item with separate quantity/notes, reusing a checked match.
+        """Add an item with optional details and stores, reusing a checked match.
 
         Omitted fields retain their values when a checked item is reused;
         supplied empty strings clear them. The description stays read only.
         A supplied category overrides known categorization, including on a
         reused checked item. Invalid or ambiguous categories reject the action.
+        A supplied store list replaces the reused item's memberships.
         """
         if not name.strip():
             raise ServiceValidationError(
@@ -333,6 +352,74 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             )
         async with self._item_action_lock:
             await self._async_refresh_list()
+            store_ids = self._resolve_store_ids(stores)
+            creation_key = None
+            creation_aliases: tuple[str, ...] = ()
+            item_id = None
+            if store_ids is not None:
+                # A store can be renamed or recreated while a retry is pending.
+                item_fields = (name, quantity, notes, category, category_id, category_set_id)
+                name_key = self._creation_key(
+                    "item", *item_fields, sorted(set(stores or ()))
+                )
+                store_id_key = self._creation_key(
+                    "item_store_ids", *item_fields, sorted(store_ids)
+                )
+                creation_key = name_key
+                creation_aliases = (name_key, store_id_key)
+                sync_store = self._config_entry.runtime_data.sync_store
+                match = await sync_store.async_match_pending_creation(creation_aliases)
+                self._check_store_selection(stores, store_ids)
+                if match is not None:
+                    creation_key, pending = match
+                    values = pending["values"]
+                    item_id = values[0]
+                    saved = next(
+                        (item for item in self.shopping_list.items if item.id == item_id),
+                        None,
+                    )
+                    if saved is not None:
+                        await sync_store.async_set_pending_creation(
+                            creation_key,
+                            values,
+                            aliases=creation_aliases,
+                            observed_ids=(item_id,),
+                        )
+                        # Native to-do actions can delete the item during the save.
+                        saved = await self._async_get_retry_item(item_id, name, creation_key)
+                        self._check_store_selection(stores, store_ids)
+                        selected = self._resolve_item_category(category, category_id, category_set_id)
+                        category_change = (
+                            selected
+                            if selected is not None and not self._item_has_category(saved, selected)
+                            else None
+                        )
+                        if category_change is not None or set(saved.store_ids) != set(store_ids):
+                            await self._async_update_item_fields(
+                                saved, None, None, category_change, store_ids, stores,
+                                expected_item_name=name, rename_retry_key=creation_key,
+                            )
+                            await self._async_refresh_after_mutation(item_id, store_ids, stores)
+                            saved = await self._async_get_retry_item(item_id, name, creation_key)
+                            selected = self._confirm_item_category(
+                                item_id, category, category_id, category_set_id
+                            )
+                        if saved.is_checked:
+                            await self._async_uncheck_reused_item(
+                                item_id, store_ids, stores, name=name,
+                                creation_key=creation_key,
+                                category_selector=(category, category_id, category_set_id)
+                                if selected is not None else None,
+                            )
+                            self._confirm_item_category(item_id, category, category_id, category_set_id)
+                        await sync_store.async_finish_pending_creation(creation_key)
+                        return
+                    if item_id in pending["observed_ids"] or values[1:] == ["uncheck"]:
+                        await sync_store.async_set_pending_creation(creation_key, None)
+                        self._check_store_selection(stores, store_ids)
+                        creation_key = name_key
+                        item_id = None
+
             matches = [
                 item for item in self.shopping_list.items
                 if item.is_checked and item.name.lower() == name.lower()
@@ -342,13 +429,46 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     translation_domain=DOMAIN,
                     translation_key="ambiguous_todo_item",
                 )
+            if matches:
+                item_id = None
             await self._async_create_item(
                 TodoItem(summary=name, description=notes),
                 quantity,
                 category=category,
                 category_id=category_id,
                 category_set_id=category_set_id,
+                store_ids=store_ids,
+                store_names=stores,
+                creation_key=creation_key,
+                creation_aliases=creation_aliases,
+                item_id=item_id,
             )
+
+    async def _async_get_retry_item(
+        self, item_id: str, requested_name: str, creation_key: str
+    ) -> ListItem:
+        """Return the current retry target or reject a missing or renamed item."""
+        shopping_list = self.shopping_list
+        saved = next((item for item in getattr(shopping_list, "items", ()) if item.id == item_id), None)
+        sync_store = self._config_entry.runtime_data.sync_store
+        if saved is None:
+            if shopping_list is not None:
+                await sync_store.async_set_pending_creation(creation_key, None)
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="todo_item_not_found"
+            )
+        if saved.name.lower() != requested_name.lower():
+            await sync_store.async_set_pending_creation(creation_key, None)
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="item_retry_name_changed"
+            )
+        return saved
+
+    def _creation_key(self, *parts: Any) -> str:
+        """Identify the request within its list without storing item details."""
+        return hashlib.sha256(
+            json.dumps([self._list_id, *parts], ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
 
     async def async_get_categories(
         self, category_set_id: str | None = None, include_counts: bool = False
@@ -426,6 +546,156 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 )
             return match
 
+    async def async_create_store(self, name: str) -> dict[str, str]:
+        """Create and verify a store and filter, preserving filter edits on retry."""
+        name = name.strip()
+        if not name:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="empty_store_name"
+            )
+        normalized = normalize_item_name(name)
+        creation_key = self._creation_key("store", normalized)
+        async with self._item_action_lock:
+            sync_store = self._config_entry.runtime_data.sync_store
+            pending = await sync_store.async_get_pending_creation(creation_key)
+            await self._async_refresh_list()
+            shopping_list = self.shopping_list
+            stores = shopping_list.stores
+            filters = shopping_list.store_filters
+            observed_ids = pending["observed_ids"] if pending else []
+            saved_name, store_id, filter_id = (
+                pending["values"] if pending else [name, *new_store_ids()]
+            )
+            if stores.get(store_id, saved_name) != saved_name or (
+                store_id in observed_ids and store_id not in stores
+            ):
+                saved_name = name
+                store_id, filter_id = new_store_ids()
+            elif filter_id in observed_ids and filter_id not in filters:
+                filter_id = _generate_id()
+            if any(
+                identifier != store_id and normalize_item_name(existing) == normalized
+                for identifier, existing in stores.items()
+            ):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="store_already_exists"
+                )
+            if stores.get(store_id) == saved_name:
+                if await self._async_has_confirmed_store_filter(
+                    shopping_list, store_id, pending, creation_key
+                ):
+                    await sync_store.async_finish_pending_creation(
+                        creation_key,
+                        observed_ids=(store_id, filter_id) if filter_id in filters else (store_id,),
+                    )
+                    return {"id": store_id, "name": saved_name}
+                if filter_id in filters:
+                    # Preserve the existing filter settings on the duplicate store.
+                    with suppress(HomeAssistantError):
+                        await sync_store.async_finish_pending_creation(creation_key)
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN, translation_key="store_already_exists"
+                    )
+            # The server might save a record before the request times out.
+            values = [saved_name, store_id, filter_id]
+            observed_now = tuple(
+                identifier
+                for identifier, records in ((store_id, stores), (filter_id, filters))
+                if identifier in records
+            )
+            await sync_store.async_set_pending_creation(
+                creation_key, values, observed_ids=observed_now,
+            )
+            try:
+                wrote = await self._async_call_client(
+                    "create store",
+                    self._client.create_store,
+                    self._list_id,
+                    saved_name,
+                    (store_id, filter_id),
+                    observed_now,
+                )
+            except HomeAssistantError as err:
+                if isinstance(err.__cause__, AnyListTimeoutError):
+                    with suppress(HomeAssistantError):
+                        await self._async_refresh_list()
+                        await self._async_record_store_readback(creation_key, values, self.shopping_list)
+                raise
+            await self._async_refresh_list()
+            shopping_list = self.shopping_list
+            store_saved = shopping_list.stores.get(store_id) == saved_name
+            saved_filter = shopping_list.store_filters.get(filter_id)
+            filter_saved = saved_filter == ListStoreFilter([store_id])
+            if not wrote and store_saved:
+                filter_saved = await self._async_has_confirmed_store_filter(
+                    shopping_list, store_id, pending, creation_key
+                )
+            if not (store_saved and filter_saved):
+                await self._async_record_store_readback(creation_key, values, shopping_list)
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="store_creation_unconfirmed",
+                )
+            await sync_store.async_finish_pending_creation(
+                creation_key,
+                observed_ids=(store_id, filter_id) if saved_filter is not None else (store_id,),
+            )
+            return {"id": store_id, "name": saved_name}
+
+    async def _async_record_store_readback(
+        self, creation_key: str, values: list[str], shopping_list: ShoppingList
+    ) -> None:
+        """Save visible IDs and the filter shape observed before confirmation."""
+        _, store_id, filter_id = values
+        saved_filter = shopping_list.store_filters.get(filter_id)
+        sync_store = self._config_entry.runtime_data.sync_store
+        await sync_store.async_set_pending_creation(
+            creation_key,
+            values,
+            observed_ids=tuple(
+                identifier for identifier, records in (
+                    (store_id, shopping_list.stores), (filter_id, shopping_list.store_filters)
+                )
+                if identifier in records
+            ),
+            unconfirmed_filter_key=(
+                self._store_filter_key(saved_filter) if saved_filter is not None else None
+            ),
+        )
+
+    async def _async_has_confirmed_store_filter(
+        self, shopping_list: ShoppingList, store_id: str, pending: PendingCreation | None,
+        creation_key: str,
+    ) -> bool:
+        """Accept the requested filter, a replacement, or a verified edit."""
+        matching = [
+            (identifier, store_filter)
+            for identifier, store_filter in shopping_list.store_filters.items()
+            if store_id in store_filter.store_ids and not store_filter.shows_all_items
+        ]
+        if not matching or pending is None:
+            return bool(matching)
+        key = pending.get("unconfirmed_filter_key")
+        if any(
+            identifier != pending["values"][2]
+            or store_filter == ListStoreFilter([store_id])
+            or (key is not None and self._store_filter_key(store_filter) != key)
+            for identifier, store_filter in matching
+        ):
+            return True
+        if key is None:
+            await self._async_record_store_readback(creation_key, pending["values"], shopping_list)
+        raise HomeAssistantError(
+            translation_domain=DOMAIN, translation_key="store_creation_unconfirmed"
+        )
+
+    def _store_filter_key(self, store_filter: ListStoreFilter) -> str:
+        """Identify a filter's membership settings to distinguish later edits."""
+        return self._creation_key(
+            "store_filter", sorted(store_filter.store_ids),
+            store_filter.includes_unassigned_items, store_filter.shows_all_items,
+        )
+
     async def async_update_item(
         self,
         item: str,
@@ -434,15 +704,19 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         category: str | None = None,
         category_id: str | None = None,
         category_set_id: str | None = None,
+        stores: list[str] | None = None,
     ) -> None:
         """Update one item by UID or exact name without changing other fields.
 
         At least one field must be supplied. Omitted fields are preserved and
-        empty strings clear quantity or notes. Duplicate names require a UID.
+        empty strings clear quantity or notes. An empty list clears stores.
+        Duplicate item names require a UID.
         A supplied category is an explicit move within its set. Validate it
         before changing any field, and preserve assignments in all other sets.
         """
-        if all(value is None for value in (quantity, notes, category, category_id)):
+        if all(
+            value is None for value in (quantity, notes, category, category_id, stores)
+        ):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="item_fields_required"
             )
@@ -461,42 +735,132 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     translation_domain=DOMAIN, translation_key="ambiguous_todo_item"
                 )
             current = matches[0]
-            if any(
-                value is not None for value in (category, category_id, category_set_id)
-            ):
-                try:
-                    selected = select_category(
-                        self.shopping_list,
-                        name=category,
-                        category_id=category_id,
-                        category_set_id=category_set_id,
-                    )
-                except CategorySelectionError as err:
-                    raise ServiceValidationError(
-                        translation_domain=DOMAIN, translation_key=err.reason
-                    ) from err
-                await self._async_call_client(
-                    "update todo category and supplied fields",
-                    self._client.update_item_category,
-                    self._list_id,
-                    current.id,
-                    selected,
-                    quantity,
-                    notes,
-                    current.details,
+            store_ids = self._resolve_store_ids(stores)
+            selected = self._resolve_item_category(category, category_id, category_set_id)
+            await self._async_update_item_fields(
+                current, quantity, notes, selected, store_ids, stores
+            )
+            await self._async_refresh_after_mutation(current.id, store_ids, stores)
+
+    def _resolve_item_category(
+        self, name: str | None, category_id: str | None, category_set_id: str | None
+    ) -> ListCategory | None:
+        """Resolve an explicit category against the current shopping list."""
+        if name is None and category_id is None and category_set_id is None:
+            return None
+        try:
+            return select_category(
+                self.shopping_list,
+                name=name,
+                category_id=category_id,
+                category_set_id=category_set_id,
+            )
+        except CategorySelectionError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key=err.reason
+            ) from err
+
+    def _resolve_store_ids(self, names: list[str] | None) -> list[str] | None:
+        """Resolve unique exact store names from the freshly loaded list."""
+        if names is None:
+            return None
+        shopping_list = self.shopping_list
+        if shopping_list is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="shopping_list_not_found",
+                translation_placeholders={"identifier": self._list_id},
+            )
+        stores = shopping_list.stores
+        selected = []
+        for name in dict.fromkeys(names):
+            matches = [store_id for store_id, value in stores.items() if value == name]
+            if len(matches) != 1:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="store_ambiguous" if matches else "store_not_found",
+                    translation_placeholders={"name": name},
                 )
-                await self._async_refresh_list()
-                return
+            selected.append(matches[0])
+        return selected
+
+    def _check_store_selection(
+        self, names: list[str] | None, expected_ids: list[str] | None
+    ) -> None:
+        """Require the store names to resolve to the IDs used for retry lookup."""
+        if self._resolve_store_ids(names) != expected_ids:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="store_selection_changed"
+            )
+
+    @staticmethod
+    def _item_has_category(item: ListItem, category: ListCategory) -> bool:
+        """Check for the exact category assignment in the requested set."""
+        assignments = getattr(item, "category_assignments", ()) or (item.category_assignment,)
+        return any(
+            assignment is not None
+            and assignment.category_group_id == category.category_group_id
+            and assignment.category_id == category.id
+            for assignment in assignments
+        )
+
+    def _confirm_item_category(
+        self, item_id: str | None, name: str | None, category_id: str | None,
+        category_set_id: str | None,
+    ) -> ListCategory | None:
+        """Verify the saved assignment against the current explicit selector."""
+        selected = self._resolve_item_category(name, category_id, category_set_id)
+        if selected is not None and not any(
+            item.id == item_id and self._item_has_category(item, selected)
+            for item in self.shopping_list.items
+        ):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="item_category_unconfirmed"
+            )
+        return selected
+
+    async def _async_update_item_fields(
+        self,
+        current: ListItem,
+        quantity: str | None,
+        notes: str | None,
+        category: ListCategory | None,
+        store_ids: list[str] | None,
+        store_names: list[str] | None,
+        *,
+        expected_item_name: str | None = None,
+        rename_retry_key: str | None = None,
+    ) -> None:
+        """Apply supplied details and stores, optionally with a category change."""
+        if category is not None:
             await self._async_call_client(
-                "update todo quantity and notes",
-                self._client.update_item_details,
+                "update todo category and supplied fields",
+                self._client.update_item_category,
                 self._list_id,
                 current.id,
+                category,
                 quantity,
                 notes,
                 current.details,
+                store_ids,
+                store_names,
+                expected_item_name,
+                rename_retry_key=rename_retry_key,
             )
-            await self._async_refresh_list()
+            return
+        await self._async_call_client(
+            "update todo fields",
+            self._client.update_item_details,
+            self._list_id,
+            current.id,
+            quantity,
+            notes,
+            current.details,
+            store_ids,
+            store_names,
+            expected_item_name,
+            rename_retry_key=rename_retry_key,
+        )
 
     async def _async_create_item(
         self,
@@ -506,24 +870,19 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         category: str | None = None,
         category_id: str | None = None,
         category_set_id: str | None = None,
+        store_ids: list[str] | None = None,
+        store_names: list[str] | None = None,
+        creation_key: str | None = None,
+        creation_aliases: tuple[str, ...] = (),
+        item_id: str | None = None,
     ) -> None:
-        """Share category, insertion-order, and checked-item reuse behavior."""
-        selected = None
-        if any(value is not None for value in (category, category_id, category_set_id)):
-            try:
-                selected = select_category(
-                    self.shopping_list,
-                    name=category,
-                    category_id=category_id,
-                    category_set_id=category_set_id,
-                )
-            except CategorySelectionError as err:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key=err.reason
-                ) from err
+        """Validate the category and apply stores to a new or reused item."""
+        selected = self._resolve_item_category(category, category_id, category_set_id)
         # Check for existing checked-off item with same name (case insensitive)
         existing_item = (
-            self._find_checked_item_by_name(item.summary) if item.summary else None
+            self._find_checked_item_by_name(item.summary)
+            if item.summary and item_id is None
+            else None
         )
 
         if existing_item:
@@ -531,58 +890,73 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 selected is not None
                 or quantity is not None
                 or item.description is not None
+                or store_ids is not None
             ):
                 current = next(
                     candidate
                     for candidate in self.shopping_list.items
                     if candidate.id == existing_item.uid
                 )
-                if selected is not None:
-                    await self._async_call_client(
-                        "update reused todo category and supplied fields",
-                        self._client.update_item_category,
-                        self._list_id,
-                        current.id,
-                        selected,
-                        quantity,
-                        item.description,
-                        current.details,
-                    )
-                else:
-                    await self._async_call_client(
-                        "update reused todo quantity and notes",
-                        self._client.update_item_details,
-                        self._list_id,
-                        current.id,
-                        quantity,
-                        item.description,
-                        current.details,
-                    )
+                await self._async_update_item_fields(
+                    current, quantity, item.description, selected, store_ids, store_names,
+                    expected_item_name=item.summary if creation_key is not None else None,
+                    rename_retry_key=creation_key,
+                )
             # Reuse existing item by unchecking it
             _LOGGER.debug(
                 "Reusing existing checked item '%s' instead of creating duplicate",
                 item.summary,
             )
-            await self._async_call_client(
-                "uncheck reused todo item",
-                self._client.uncheck_item,
+            if creation_key is not None and existing_item.uid is not None:
+                sync_store = self._config_entry.runtime_data.sync_store
+                # A partial field write or a concurrent reopen must remain retryable.
+                await sync_store.async_set_pending_creation(
+                    creation_key, [existing_item.uid, "uncheck"], aliases=creation_aliases,
+                    observed_ids=(existing_item.uid,),
+                )
+                await self._async_refresh_after_mutation(existing_item.uid, store_ids, store_names)
+                await self._async_get_retry_item(existing_item.uid, item.summary, creation_key)
+                selected = self._confirm_item_category(
+                    existing_item.uid, category, category_id, category_set_id
+                )
+            await self._async_uncheck_reused_item(
+                existing_item.uid, store_ids, store_names,
+                name=item.summary, creation_key=creation_key,
+                category_selector=(category, category_id, category_set_id)
+                if selected is not None else None,
+            )
+            if creation_key is not None and existing_item.uid is not None:
+                self._confirm_item_category(existing_item.uid, category, category_id, category_set_id)
+                await sync_store.async_finish_pending_creation(creation_key)
+            return
+
+        if creation_key is not None:
+            if item_id is None:
+                item_id = _generate_id()
+            sync_store = self._config_entry.runtime_data.sync_store
+            await sync_store.async_set_pending_creation(
+                creation_key, [item_id], aliases=creation_aliases
+            )
+            self._check_store_selection(store_names, store_ids)
+            if selected is not None:
+                selected = self._resolve_item_category(category, category_id, category_set_id)
+
+        at_top = inserts_new_items_at_top(self.shopping_list)
+        if selected is not None:
+            created = await self._async_call_client(
+                "create todo item in category",
+                self._client.add_item_to_category,
                 self._list_id,
-                existing_item.uid,
+                item.summary,
+                selected,
+                quantity,
+                item.description,
+                at_top,
+                store_ids or (),
+                item_id,
+                store_names,
             )
         else:
-            if selected is not None:
-                await self._async_call_client(
-                    "create todo item in category",
-                    self._client.add_item_to_category,
-                    self._list_id,
-                    item.summary,
-                    selected,
-                    quantity,
-                    item.description,
-                    inserts_new_items_at_top(self.shopping_list),
-                )
-                await self._async_refresh_after_mutation()
-                return
             category_resolution = resolve_category_for_item(
                 item.summary,
                 self._list_id,
@@ -590,15 +964,11 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 self.coordinator.data.get("favourites", []),
             )
 
-            # Honour the list's "Insert New Items" setting like the AnyList app.
-            at_top = inserts_new_items_at_top(
-                find_shopping_list(self.coordinator, self._list_id)
-            )
-
             if (
                 not item.description
                 and quantity is None
                 and category_resolution is None
+                and store_ids is None
             ):
                 await self._async_call_client(
                     "create todo item",
@@ -610,7 +980,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 await self._async_refresh_after_mutation()
                 return
 
-            await self._async_call_client(
+            created = await self._async_call_client(
                 "create todo item with details",
                 self._client.add_item_with_details,
                 self._list_id,
@@ -624,8 +994,51 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     else None
                 ),
                 at_top,
+                store_ids or (),
+                item_id,
+                store_names,
             )
-        await self._async_refresh_after_mutation()
+        await self._async_refresh_list()
+        try:
+            if store_ids is not None:
+                self._confirm_item_stores(created.id, store_ids, store_names)
+                self._confirm_item_category(created.id, category, category_id, category_set_id)
+        except HomeAssistantError:
+            if (
+                creation_key is not None
+                and any(item.id == created.id for item in self.shopping_list.items)
+            ):
+                await sync_store.async_set_pending_creation(
+                    creation_key,
+                    [created.id],
+                    aliases=creation_aliases,
+                    observed_ids=(created.id,),
+                )
+            raise
+        if creation_key is not None:
+            await sync_store.async_finish_pending_creation(creation_key, observed_ids=(created.id,))
+
+    async def _async_uncheck_reused_item(
+        self, item_id: str | None, store_ids: list[str] | None, store_names: list[str] | None, *,
+        name: str, creation_key: str | None,
+        category_selector: tuple[str | None, str | None, str | None] | None,
+    ) -> None:
+        """Make a reused item active and confirm it for store-aware actions."""
+        retry_args = (name, store_ids, store_names, category_selector) if creation_key is not None else ()
+        await self._async_call_client(
+            "uncheck reused todo item", self._client.uncheck_item, self._list_id, item_id,
+            *retry_args, rename_retry_key=creation_key,
+        )
+        await self._async_refresh_after_mutation(item_id, store_ids, store_names)
+        if creation_key is not None and item_id is not None:
+            await self._async_get_retry_item(item_id, name, creation_key)
+        if store_ids is not None and not any(
+            item.id == item_id and not item.is_checked
+            for item in self.shopping_list.items
+        ):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="item_uncheck_unconfirmed"
+            )
 
     def _find_checked_item_by_name(self, name: str) -> TodoItem | None:
         """Find an existing checked-off item by name (case insensitive)."""
@@ -729,11 +1142,33 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 translation_placeholders={"identifier": self._list_id},
             )
 
-    async def _async_refresh_after_mutation(self) -> None:
-        """Publish the write before a following todo service reads cached items."""
+    async def _async_refresh_after_mutation(
+        self, item_id: str | None = None, store_ids: list[str] | None = None,
+        store_names: list[str] | None = None,
+    ) -> None:
+        """Publish the latest list and confirm any requested store membership."""
         await self._async_refresh_list()
+        if store_ids is not None:
+            self._confirm_item_stores(item_id, store_ids, store_names)
 
-    async def _async_call_client(self, action: str, func, *args) -> Any:
+    def _confirm_item_stores(
+        self, item_id: str | None, store_ids: list[str], store_names: list[str] | None
+    ) -> None:
+        """Confirm store names and item memberships against the same list."""
+        if store_names is not None:
+            self._check_store_selection(store_names, store_ids)
+        requested = set(store_ids)
+        if not any(
+            item.id == item_id and set(item.store_ids) == requested
+            for item in self.shopping_list.items
+        ):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="item_stores_unconfirmed"
+            )
+
+    async def _async_call_client(
+        self, action: str, func, *args, rename_retry_key: str | None = None
+    ) -> Any:
         """Run a todo mutation with logging and timeout protection."""
         _LOGGER.debug("AnyList todo mutation started: %s", action)
         try:
@@ -743,6 +1178,23 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 *args,
                 timeout=ANYLIST_REQUEST_TIMEOUT,
             )
+        except AnyListStoreExistsError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="store_already_exists"
+            ) from err
+        except AnyListStoreSelectionChangedError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="store_selection_changed"
+            ) from err
+        except AnyListItemNameChangedError as err:
+            if rename_retry_key is not None:
+                sync_store = self._config_entry.runtime_data.sync_store
+                await sync_store.async_set_pending_creation(rename_retry_key, None)
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="item_retry_name_changed"
+            ) from err
+        except AnyListItemConfirmationError as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key=err.reason) from err
         except Exception as err:
             _LOGGER.warning("AnyList todo mutation failed: %s: %s", action, err)
             raise HomeAssistantError(

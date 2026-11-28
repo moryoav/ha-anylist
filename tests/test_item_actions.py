@@ -16,6 +16,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.anylist import client as wire
+from custom_components.anylist.client import AnyListStoreExistsError, ListStoreFilter
 from custom_components.anylist.const import CONF_MEAL_PLAN_CALENDAR, DOMAIN
 
 from .conftest import FakeAnyListClient, fake_item, fake_list
@@ -28,12 +30,35 @@ class ItemActionsClient(FakeAnyListClient):
 
     fail_reads = False
     fail_after_write = False
+    ignore_store_write = False
+    ignore_new_filter = False
+    fail_store_response = False
+    filter_includes_unassigned = False
+    filter_shows_all = False
 
     def get_lists(self) -> list[Any]:
         """Fetch fresh objects without sharing mutable coordinator data."""
         if self.fail_reads:
             raise RuntimeError("offline")
         return deepcopy(self.lists)
+
+    def create_store(
+        self, list_id: str, name: str, ids: tuple[str, str], observed_ids: tuple[str, ...] = ()
+    ) -> bool:
+        """Save the store and filter, or finish saving a pending filter."""
+        self.calls.append(("create_store", (list_id, name, ids)))
+        shopping_list = next(value for value in self.lists if value.id == list_id)
+        store_id, filter_id = ids
+        shopping_list.stores.setdefault(store_id, name)
+        if filter_id not in shopping_list.store_filters and not self.ignore_new_filter:
+            shopping_list.store_filters[filter_id] = ListStoreFilter(
+                [store_id],
+                includes_unassigned_items=self.filter_includes_unassigned,
+                shows_all_items=self.filter_shows_all,
+            )
+        if self.fail_store_response:
+            raise TimeoutError("Store saved before the request timed out")
+        return True
 
     def update_item_details(
         self,
@@ -42,6 +67,9 @@ class ItemActionsClient(FakeAnyListClient):
         quantity: str | None = None,
         details: str | None = None,
         original_details: str | None = None,
+        store_ids: list[str] | None = None,
+        store_names: list[str] | None = None,
+        expected_item_name: str | None = None,
     ) -> None:
         """Apply supplied fields only, retaining everything else on the item."""
         self.calls.append(
@@ -61,10 +89,16 @@ class ItemActionsClient(FakeAnyListClient):
             current.quantity = quantity
         if details is not None:
             current.details = details
+        if store_ids is not None and not self.ignore_store_write:
+            current.store_ids = list(store_ids)
         if self.fail_after_write:
             self.fail_reads = True
 
-    def uncheck_item(self, list_id: str, item_id: str) -> None:
+    def uncheck_item(
+        self, list_id: str, item_id: str, expected_item_name: str | None = None,
+        store_ids: list[str] | None = None, store_names: list[str] | None = None,
+        category_selector: tuple[str | None, str | None, str | None] | None = None,
+    ) -> None:
         """Uncheck the server item without modifying older snapshots."""
         super().uncheck_item(list_id, item_id)
         next(
@@ -78,12 +112,14 @@ async def action_client(hass: HomeAssistant) -> ItemActionsClient:
     client = ItemActionsClient(
         lists=[
             fake_list(
+                stores={"market": "Fish Market", "costco": "Costco"},
                 items=[
                     fake_item(
                         quantity="2",
                         details="Bakery",
                         is_checked=True,
                         category="bread",
+                        store_ids=["costco"],
                     )
                 ]
             )
@@ -116,6 +152,27 @@ async def _call(hass: HomeAssistant, action: str, **data: Any) -> None:
     )
 
 
+async def _reload_client(hass: HomeAssistant, client: ItemActionsClient) -> None:
+    """Reload the entry without retaining the in-memory account stores."""
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    hass.data.pop("anylist_sync_stores")
+    with patch("custom_components.anylist.AnyListClient.login", return_value=client):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+def _use_legacy_retry_records(hass_storage: dict[str, Any]) -> None:
+    """Represent saved attempts in the original version-one list format."""
+    [envelope] = [
+        value for key, value in hass_storage.items()
+        if key.startswith(f"{DOMAIN}.pending_creations.")
+    ]
+    envelope["data"] = {
+        key: record["values"] for key, record in envelope["data"].items()
+    }
+
+
 async def _description(hass: HomeAssistant, item_id: str) -> str | None:
     """Read an item's generated description immediately after an action."""
     response = await hass.services.async_call(
@@ -128,6 +185,17 @@ async def _description(hass: HomeAssistant, item_id: str) -> str | None:
     return next(
         item.get("description")
         for item in response[ENTITY]["items"]
+        if item["uid"] == item_id
+    )
+
+
+def _stores(hass: HomeAssistant, item_id: str) -> list[str]:
+    """Read the item store names published in the to-do entity's state."""
+    groups = hass.states.get(ENTITY).attributes["items_by_category"]
+    return next(
+        item.get("stores", [])
+        for group in groups
+        for item in group["items"]
         if item["uid"] == item_id
     )
 
@@ -197,6 +265,1118 @@ async def test_reuse_checked_item(
         False,
     )
     assert item.category == "bread"
+    assert _stores(hass, "item-1") == ["Costco"]
+
+
+async def test_add_item_with_stores(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Resolve store names and expose the saved assignments and full catalog."""
+    await _call(
+        hass, "add_item", name="Salmon", stores=["Fish Market", "Costco", "Fish Market"]
+    )
+    added = action_client.lists[0].items[-1]
+    assert added.store_ids == ["market", "costco"]
+    assert hass.states.get(ENTITY).attributes["available_stores"] == ["Costco", "Fish Market"]
+    assert _stores(hass, added.id) == ["Costco", "Fish Market"]
+
+
+async def test_actions_accept_number_like_store_names(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Match YAML numbers against AnyList names using Home Assistant's text rules."""
+    shopping_list = action_client.lists[0]
+    shopping_list.stores.update({"seven": "711", "eight": "811"})
+    await _call(hass, "add_item", name="Salmon", stores=[711])
+    added = shopping_list.items[-1]
+    assert _stores(hass, added.id) == ["711"]
+    await _call(hass, "update_item", item=added.id, stores=[811])
+    assert _stores(hass, added.id) == ["811"]
+
+
+@pytest.mark.parametrize(("store", "expected"), [("Costco", "Costco"), (711, "711")])
+async def test_actions_accept_a_single_store_name(
+    hass: HomeAssistant, action_client: ItemActionsClient, store: str | int, expected: str
+) -> None:
+    """Accept a single YAML name or number in both item actions."""
+    shopping_list = action_client.lists[0]
+    shopping_list.stores["seven"] = "711"
+    await _call(hass, "add_item", name="Salmon", stores=store)
+    added = shopping_list.items[-1]
+    assert _stores(hass, added.id) == [expected]
+    await _call(hass, "update_item", item=added.id, stores="Fish Market")
+    assert _stores(hass, added.id) == ["Fish Market"]
+
+
+async def test_create_store_and_assign_an_item(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Create a list-local store, publish it and assign it by name immediately."""
+    other_list = fake_list("list-2", "Hardware", stores={"other": "Bakery"})
+    action_client.lists.append(other_list)
+    response = await hass.services.async_call(
+        DOMAIN,
+        "create_store",
+        {"entity_id": ENTITY, "name": " Bakery "},
+        blocking=True,
+        return_response=True,
+    )
+    _, _, ids = next(args for action, args in action_client.calls if action == "create_store")
+    store_id, filter_id = ids
+    assert response[ENTITY] == {"id": store_id, "name": "Bakery"}
+    assert other_list.stores == {"other": "Bakery"}
+    assert action_client.lists[0].store_filters == {
+        filter_id: ListStoreFilter([store_id])
+    }
+    assert hass.states.get(ENTITY).attributes["available_stores"] == [
+        "Bakery", "Costco", "Fish Market"
+    ]
+    await _call(hass, "add_item", name="Bread", stores=["Bakery"])
+    assert _stores(hass, action_client.lists[0].items[-1].id) == ["Bakery"]
+
+
+@pytest.mark.parametrize(
+    ("action", "data"),
+    [
+        ("add_item", {"name": "Salmon", "stores": ["Costco"]}),
+        ("create_store", {"name": "Bakery"}),
+    ],
+)
+async def test_confirmed_creation_succeeds_when_retry_cleanup_fails(
+    hass: HomeAssistant, action_client: ItemActionsClient, action: str, data: dict[str, Any]
+) -> None:
+    """Report confirmation and skip the completed retry after a reload."""
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    storage = entry.runtime_data.sync_store._pending_creations
+    original_save = storage.async_save
+
+    async def drop_empty_save(records: dict[str, Any]) -> None:
+        """Simulate a storage write error logged by HA without raising."""
+        if records:
+            await original_save(records)
+
+    with patch.object(storage, "async_save", side_effect=drop_empty_save):
+        await _call(hass, action, **data)
+        assert len(await storage.async_load()) == 1
+    await _reload_client(hass, action_client)
+
+    shopping_list = action_client.lists[0]
+    if action == "add_item":
+        await _call(hass, action, **data)
+        first, second = shopping_list.items[1:]
+        assert first.id != second.id
+        assert first.store_ids == second.store_ids == ["costco"]
+    else:
+        with pytest.raises(ServiceValidationError) as exc:
+            await _call(hass, action, **data)
+        assert exc.value.translation_key == "store_already_exists"
+        assert list(shopping_list.stores.values()).count("Bakery") == 1
+
+
+@pytest.mark.parametrize("failure", ["write", "read"])
+async def test_completion_storage_error_reports_the_already_saved_item(
+    hass: HomeAssistant, action_client: ItemActionsClient, failure: str
+) -> None:
+    """Report lost local completion and keep the confirmed item retryable."""
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    storage = entry.runtime_data.sync_store._pending_creations
+    original_save = storage.async_save
+    original_load = storage.async_load
+    shopping_list = action_client.lists[0]
+
+    async def fail_after_reservation(records: dict[str, Any]) -> None:
+        """Allow the initial identity write and fail both ways of finishing it."""
+        if not await storage.async_load():
+            await original_save(records)
+
+    async def fail_after_creation() -> Any:
+        """Let the remote creation succeed, then fail the completion load."""
+        if len(shopping_list.items) > 1:
+            raise OSError("Storage became unreadable")
+        return await original_load()
+
+    method, failing = (
+        ("async_save", fail_after_reservation) if failure == "write"
+        else ("async_load", fail_after_creation)
+    )
+    request = {"name": "Salmon", "stores": ["Costco"]}
+    with (
+        patch.object(storage, method, side_effect=failing),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "creation_completion_save_failed"
+    [item] = action_client.lists[0].items[1:]
+    assert item.store_ids == ["costco"]
+
+    await _reload_client(hass, action_client)
+    await _call(hass, "add_item", **request)
+    assert action_client.lists[0].items[1:] == [item]
+
+
+async def test_creation_stops_when_retry_id_cannot_be_saved(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Require a durable retry identity before starting the remote write."""
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    storage = entry.runtime_data.sync_store._pending_creations
+    with patch.object(storage, "async_save"), pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "add_item", name="Salmon", stores=["Costco"])
+    assert exc.value.translation_key == "creation_state_save_failed"
+    assert len(action_client.lists[0].items) == 1
+
+
+@pytest.mark.parametrize("action", ["add_item", "create_store"])
+async def test_deleted_creation_uses_fresh_ids_after_cleanup_fails(
+    hass: HomeAssistant, action_client: ItemActionsClient, action: str
+) -> None:
+    """Record IDs before cleanup so a restart can recognize later deletion."""
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    storage = entry.runtime_data.sync_store._pending_creations
+    original_save = storage.async_save
+    cleanup_started = False
+
+    async def fail_during_cleanup(records: dict[str, Any]) -> None:
+        """Allow writes up to the point where the action starts retiring its record."""
+        nonlocal cleanup_started
+        if not records:
+            cleanup_started = True
+        if not cleanup_started:
+            await original_save(records)
+
+    request = {"name": "Salmon", "stores": ["Costco"]} if action == "add_item" else {"name": "Bakery"}
+    with (
+        patch.object(storage, "async_save", side_effect=fail_during_cleanup),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, action, **request)
+    assert exc.value.translation_key == "creation_completion_save_failed"
+
+    shopping_list = action_client.lists[0]
+    if action == "add_item":
+        removed_ids = {shopping_list.items.pop().id}
+    else:
+        [store_id] = [key for key, name in shopping_list.stores.items() if name == "Bakery"]
+        shopping_list.stores.pop(store_id)
+        removed_ids = {store_id, *shopping_list.store_filters}
+        shopping_list.store_filters.clear()
+
+    await _reload_client(hass, action_client)
+    await _call(hass, action, **request)
+    if action == "add_item":
+        [item] = shopping_list.items[1:]
+        assert item.id not in removed_ids and item.store_ids == ["costco"]
+    else:
+        [store_id] = [key for key, name in shopping_list.stores.items() if name == "Bakery"]
+        [filter_id] = shopping_list.store_filters
+        assert not removed_ids.intersection((store_id, filter_id))
+        assert shopping_list.store_filters[filter_id] == ListStoreFilter([store_id])
+
+
+@pytest.mark.parametrize(
+    "interruption",
+    ["unconfirmed", "timeout", "checked", "recreated_store", "renamed_store", "legacy"],
+)
+async def test_retry_an_add_with_unconfirmed_stores(
+    hass: HomeAssistant,
+    action_client: ItemActionsClient,
+    interruption: str,
+    hass_storage: dict[str, Any],
+) -> None:
+    """Retry the exact add after a reload without modifying a same-named item."""
+    shopping_list = action_client.lists[0]
+    existing = fake_item("different-item", "Salmon")
+    shopping_list.items.append(existing)
+    original_add = action_client.add_item_with_details
+
+    def add_without_stores(*args: Any) -> Any:
+        """Simulate an item saved without its assignments, with or without a timeout."""
+        added = original_add(*args)
+        added.store_ids = []
+        if interruption == "timeout":
+            raise TimeoutError("Item saved before the request timed out")
+        return added
+
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=add_without_stores),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "add_item", name="Salmon", stores=["Fish Market"])
+    assert exc.value.translation_key == (
+        "todo_mutation_failed" if interruption == "timeout" else "item_stores_unconfirmed"
+    )
+    added = shopping_list.items[-1]
+    assert added.id != existing.id and added.store_ids == []
+    added.is_checked = interruption == "checked"
+    store_id = "market"
+    store_name = "Fish Market"
+    if interruption == "recreated_store":
+        shopping_list.stores.pop(store_id)
+        store_id = "new-market"
+        shopping_list.stores[store_id] = store_name
+    if interruption == "renamed_store":
+        store_name = "Seafood"
+        shopping_list.stores[store_id] = store_name
+    if interruption == "legacy":
+        _use_legacy_retry_records(hass_storage)
+
+    await _reload_client(hass, action_client)
+    expected_items = list(shopping_list.items)
+    if interruption == "legacy":
+        await _call(hass, "add_item", name="Bread", stores=[store_name])
+        bread = shopping_list.items[-1]
+        assert bread.name == "Bread" and bread.store_ids == [store_id]
+        expected_items.append(bread)
+    await _call(hass, "add_item", name="Salmon", stores=[store_name])
+    assert shopping_list.items == expected_items
+    assert existing.store_ids == []
+    assert not added.is_checked
+    assert added.store_ids == [store_id]
+    assert _stores(hass, added.id) == [store_name]
+
+
+@pytest.mark.parametrize("checked_matches", [1, 2])
+async def test_retry_an_unsaved_add_checks_current_items(
+    hass: HomeAssistant, action_client: ItemActionsClient, checked_matches: int
+) -> None:
+    """Use current checked matches when the pending item never reached AnyList."""
+    request = {"name": "Salmon", "stores": ["Fish Market"]}
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=TimeoutError),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "todo_mutation_failed"
+
+    shopping_list = action_client.lists[0]
+    matches = [
+        fake_item(f"salmon-{index}", "Salmon", quantity="2", is_checked=True)
+        for index in range(checked_matches)
+    ]
+    shopping_list.items.extend(matches)
+    await _reload_client(hass, action_client)
+
+    if checked_matches == 1:
+        await _call(hass, "add_item", **request)
+        [item] = matches
+        assert (item.is_checked, item.store_ids, item.quantity) == (False, ["market"], "2")
+    else:
+        with pytest.raises(ServiceValidationError) as exc:
+            await _call(hass, "add_item", **request)
+        assert exc.value.translation_key == "ambiguous_todo_item"
+        assert all(item.is_checked and not item.store_ids for item in matches)
+    assert shopping_list.items[1:] == matches
+
+
+@pytest.mark.parametrize("stage", ["lookup", "reserve", "retry"])
+async def test_add_rejects_changed_store_ids_during_retry_storage(
+    hass: HomeAssistant, action_client: ItemActionsClient, stage: str
+) -> None:
+    """Reject a store name remapped while awaiting storage and retry safely."""
+    shopping_list = action_client.lists[0]
+    request = {"name": "Salmon", "stores": ["Fish Market"]}
+    if stage == "retry":
+        original_add = action_client.add_item_with_details
+
+        def add_without_stores(*args: Any) -> Any:
+            """Keep the first item visible without its store assignment."""
+            item = original_add(*args)
+            item.store_ids = []
+            return item
+
+        with (
+            patch.object(action_client, "add_item_with_details", side_effect=add_without_stores),
+            pytest.raises(HomeAssistantError),
+        ):
+            await _call(hass, "add_item", **request)
+
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    sync_store = entry.runtime_data.sync_store
+    method = "async_match_pending_creation" if stage == "lookup" else "async_set_pending_creation"
+    original = getattr(sync_store, method)
+
+    async def remap_store_after_storage(*args: Any, **kwargs: Any) -> Any:
+        """Publish a different store with the same name before the action resumes."""
+        result = await original(*args, **kwargs)
+        shopping_list.stores.update({"market": "Seafood", "new-market": "Fish Market"})
+        await entry.runtime_data.coordinator.async_refresh()
+        return result
+
+    original_items = deepcopy(shopping_list.items)
+    with (
+        patch.object(sync_store, method, side_effect=remap_store_after_storage),
+        pytest.raises(ServiceValidationError) as exc,
+    ):
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "store_selection_changed"
+    assert shopping_list.items == original_items
+
+    await _call(hass, "add_item", **request)
+    [item] = shopping_list.items[1:]
+    assert item.store_ids == ["new-market"]
+
+
+async def test_retry_replaces_an_item_deleted_after_readback(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Use a new ID if a saved item was removed before the next add."""
+    shopping_list = action_client.lists[0]
+    original_add = action_client.add_item_with_details
+
+    def add_without_stores(*args: Any) -> Any:
+        """Leave an item visible without confirming its stores."""
+        added = original_add(*args)
+        added.store_ids = []
+        return added
+
+    request = {"name": "Salmon", "stores": ["Fish Market"]}
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=add_without_stores),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "item_stores_unconfirmed"
+    removed = shopping_list.items.pop()
+    await _reload_client(hass, action_client)
+
+    await _call(hass, "add_item", **request)
+    [added] = shopping_list.items[1:]
+    assert added.id != removed.id
+    assert added.store_ids == ["market"]
+
+
+async def test_retry_rejects_a_renamed_item(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Retire the old retry while preserving a renamed item's stores and status."""
+    request = {"name": "Salmon", "stores": ["Fish Market"]}
+    original_add = action_client.add_item_with_details
+
+    def add_without_stores(*args: Any) -> Any:
+        """Save an item without the requested membership."""
+        item = original_add(*args)
+        item.store_ids = []
+        return item
+
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=add_without_stores),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "item_stores_unconfirmed"
+
+    shopping_list = action_client.lists[0]
+    renamed = shopping_list.items[-1]
+    renamed.name = "Chicken"
+    renamed.is_checked = True
+    await _reload_client(hass, action_client)
+
+    with pytest.raises(ServiceValidationError) as exc:
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "item_retry_name_changed"
+    assert (renamed.name, renamed.is_checked, renamed.store_ids) == ("Chicken", True, [])
+
+    await _call(hass, "add_item", **request)
+    added = shopping_list.items[-1]
+    assert added.id != renamed.id
+    assert (added.name, added.is_checked, added.store_ids) == ("Salmon", False, ["market"])
+
+
+@pytest.mark.parametrize("phase", ["repair", "uncheck", "uncheck_readback"])
+async def test_retry_rejects_rename_seen_at_the_write_boundary(
+    hass: HomeAssistant, action_client: ItemActionsClient, phase: str
+) -> None:
+    """Surface a rename seen by the client or in the final uncheck readback."""
+    request = {"name": "Salmon", "stores": ["Fish Market"]}
+    original_add = action_client.add_item_with_details
+
+    def add_without_stores(*args: Any) -> Any:
+        """Save the item and leave it pending for store repair."""
+        saved = original_add(*args)
+        saved.store_ids = []
+        return saved
+
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=add_without_stores),
+        pytest.raises(HomeAssistantError),
+    ):
+        await _call(hass, "add_item", **request)
+    item = action_client.lists[0].items[-1]
+    if phase != "repair":
+        item.is_checked = True
+        item.store_ids = ["market"]
+
+    if phase == "uncheck_readback":
+        uncheck = action_client.uncheck_item
+
+        def uncheck_then_rename(list_id: str, item_id: str, *preconditions: Any) -> None:
+            """Publish a rename after the uncheck is sent."""
+            uncheck(list_id, item_id, *preconditions)
+            item.name = "Chicken"
+
+        with patch.object(action_client, "uncheck_item", side_effect=uncheck_then_rename):
+            with pytest.raises(ServiceValidationError) as exc:
+                await _call(hass, "add_item", **request)
+    else:
+        client = wire.AnyListClient(
+            access_token="access", refresh_token="refresh", user_id="user-1",
+            is_premium_user=True, client_identifier="client-1",
+        )
+        list_id = wire._field_string(1, "list-1")
+        raw_item = wire._field_string(1, item.id) + wire._field_string(4, "Chicken")
+        metadata = list_id + wire._field_message(
+            9, wire._field_string(1, "market") + wire._field_string(4, "Fish Market")
+        )
+        fresh = wire._field_message(1, list_id + wire._field_message(4, raw_item))
+        fresh += wire._field_message(6, metadata)
+        method = "update_item_details" if phase == "repair" else "uncheck_item"
+        with (
+            patch.object(client, "_read_resource", return_value=fresh),
+            patch.object(client, "post") as post,
+            patch.object(action_client, method, side_effect=getattr(client, method)),
+            pytest.raises(ServiceValidationError) as exc,
+        ):
+            await _call(hass, "add_item", **request)
+        post.assert_not_called()
+    assert exc.value.translation_key == "item_retry_name_changed"
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    assert await entry.runtime_data.sync_store._pending_creations.async_load() == {}
+
+
+async def test_checked_reuse_rejects_rename_during_pending_save(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Check the current item name before reopening a checked match."""
+    [item] = action_client.lists[0].items
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    sync_store = entry.runtime_data.sync_store
+    save = sync_store.async_set_pending_creation
+
+    async def save_then_rename(key: str, values: list[str] | None, **kwargs: Any) -> None:
+        """Publish the rename during the save of the pending uncheck."""
+        await save(key, values, **kwargs)
+        if values is not None:
+            item.name = "Cheese"
+            await entry.runtime_data.coordinator.async_refresh()
+
+    with (
+        patch.object(sync_store, "async_set_pending_creation", side_effect=save_then_rename),
+        pytest.raises(ServiceValidationError) as exc,
+    ):
+        await _call(hass, "add_item", name="Milk", stores=["Fish Market"])
+    assert exc.value.translation_key == "item_retry_name_changed"
+    assert item.name == "Cheese" and item.is_checked
+    assert all(operation != "uncheck_item" for operation, _ in action_client.calls)
+
+
+async def test_retry_detects_deletion_during_pending_save(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Reject a retry if another action deletes the item during the storage write."""
+    shopping_list = action_client.lists[0]
+    original_add = action_client.add_item_with_details
+
+    def add_then_timeout(*args: Any) -> None:
+        """Save the item and its stores before losing the response."""
+        original_add(*args)
+        raise TimeoutError("Item saved before the request timed out")
+
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=add_then_timeout),
+        pytest.raises(HomeAssistantError),
+    ):
+        await _call(hass, "add_item", name="Salmon", stores=["Fish Market"])
+    added = shopping_list.items[-1]
+    assert added.store_ids == ["market"]
+
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    sync_store = entry.runtime_data.sync_store
+    original_save = sync_store.async_set_pending_creation
+
+    async def save_then_delete(
+        key: str,
+        values: list[str] | None,
+        *,
+        aliases: tuple[str, ...] = (),
+        observed_ids: tuple[str, ...] = (),
+    ) -> None:
+        """Publish the deleted item before the retry continues after saving."""
+        await original_save(key, values, aliases=aliases, observed_ids=observed_ids)
+        if values is not None:
+            shopping_list.items.remove(added)
+            await entry.runtime_data.coordinator.async_refresh()
+
+    with (
+        patch.object(sync_store, "async_set_pending_creation", side_effect=save_then_delete),
+        pytest.raises(ServiceValidationError) as exc,
+    ):
+        await _call(hass, "add_item", name="Salmon", stores=["Fish Market"])
+    assert exc.value.translation_key == "todo_item_not_found"
+    assert all(item.id != added.id for item in shopping_list.items)
+
+    replacement = fake_item("replacement", "Salmon", quantity="3", is_checked=True)
+    shopping_list.items.append(replacement)
+    await _reload_client(hass, action_client)
+    await _call(hass, "add_item", name="Salmon", stores=["Fish Market"])
+    assert shopping_list.items[-1] is replacement
+    assert all(item.id != added.id for item in shopping_list.items)
+    assert (replacement.quantity, replacement.is_checked, replacement.store_ids) == (
+        "3", False, ["market"]
+    )
+
+
+@pytest.mark.parametrize("removed", [False, True])
+async def test_retry_when_reused_item_was_unchecked_before_timeout(
+    hass: HomeAssistant, action_client: ItemActionsClient, removed: bool
+) -> None:
+    """Retry the original uncheck or reuse a current match if it was removed."""
+    original_uncheck = action_client.uncheck_item
+
+    def uncheck_then_timeout(list_id: str, item_id: str, *preconditions: Any) -> None:
+        """Apply the uncheck, then simulate an interrupted response."""
+        original_uncheck(list_id, item_id, *preconditions)
+        raise TimeoutError("Item unchecked before the request timed out")
+
+    with (
+        patch.object(action_client, "uncheck_item", side_effect=uncheck_then_timeout),
+        pytest.raises(HomeAssistantError),
+    ):
+        await _call(hass, "add_item", name="Milk", stores=["Fish Market"])
+
+    expected_id = "item-1"
+    if removed:
+        expected_id = "current-item"
+        action_client.lists[0].items = [
+            fake_item(expected_id, "Milk", quantity="2", details="Bakery", is_checked=True)
+        ]
+        await _reload_client(hass, action_client)
+
+    await _call(hass, "add_item", name="Milk", stores=["Fish Market"])
+    [item] = action_client.lists[0].items
+    assert (item.id, item.is_checked, item.store_ids) == (expected_id, False, ["market"])
+    assert (item.quantity, item.details) == ("2", "Bakery")
+
+
+@pytest.mark.parametrize(
+    ("name", "error"),
+    [("  ", "empty_store_name"), ("  cOsTcO  ", "store_already_exists")],
+)
+async def test_invalid_store_name_is_rejected(
+    hass: HomeAssistant, action_client: ItemActionsClient, name: str, error: str
+) -> None:
+    """Reject blank names and duplicates before sending any creation request."""
+    with pytest.raises(ServiceValidationError) as exc:
+        await _call(hass, "create_store", name=name)
+    assert exc.value.translation_key == error
+    assert not any(op == "create_store" for op, _ in action_client.calls)
+
+
+async def test_create_store_reports_duplicate_from_fresh_client_read(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Report the same validation error when the client finds a newer store."""
+    with (
+        patch.object(action_client, "create_store", side_effect=AnyListStoreExistsError),
+        pytest.raises(ServiceValidationError) as exc,
+    ):
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_already_exists"
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+async def test_retry_a_partially_created_store(
+    hass: HomeAssistant,
+    action_client: ItemActionsClient,
+    timed_out: bool,
+    hass_storage: dict[str, Any],
+) -> None:
+    """Complete a pending store across reloads and changes in name casing."""
+    action_client.ignore_new_filter = True
+    action_client.fail_store_response = timed_out
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == (
+        "todo_mutation_failed" if timed_out else "store_creation_unconfirmed"
+    )
+    [first_call] = [args for action, args in action_client.calls if action == "create_store"]
+    store_id, filter_id = first_call[2]
+    assert action_client.lists[0].stores[store_id] == "Bakery"
+
+    action_client.ignore_new_filter = False
+    action_client.fail_store_response = False
+    if not timed_out:
+        _use_legacy_retry_records(hass_storage)
+    await _reload_client(hass, action_client)
+    await _call(hass, "create_store", name=" bakery ")
+    assert action_client.lists[0].stores == {
+        "market": "Fish Market", "costco": "Costco", store_id: "Bakery"
+    }
+    assert action_client.lists[0].store_filters == {
+        filter_id: ListStoreFilter([store_id])
+    }
+    calls = [args for action, args in action_client.calls if action == "create_store"]
+    assert calls == [first_call, first_call]
+    with pytest.raises(ServiceValidationError) as exc:
+        await _call(hass, "create_store", name="BAKERY")
+    assert exc.value.translation_key == "store_already_exists"
+
+
+@pytest.mark.parametrize("edit", ["expanded", "replaced", "detached", "show_all"])
+async def test_retry_a_store_with_an_edited_filter(
+    hass: HomeAssistant, action_client: ItemActionsClient, edit: str
+) -> None:
+    """Keep filter edits made in the app after an interrupted creation."""
+    action_client.fail_store_response = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "todo_mutation_failed"
+    [first_call] = [args for action, args in action_client.calls if action == "create_store"]
+    store_id, filter_id = first_call[2]
+    shopping_list = action_client.lists[0]
+    edited = ListStoreFilter(
+        ["market"] if edit == "detached" else [store_id, "market"],
+        includes_unassigned_items=True,
+        shows_all_items=edit == "show_all",
+    )
+    if edit == "replaced":
+        shopping_list.store_filters.pop(filter_id)
+        filter_id = "new-filter"
+    shopping_list.store_filters[filter_id] = edited
+    action_client.fail_store_response = False
+    await _reload_client(hass, action_client)
+
+    if edit in ("expanded", "replaced"):
+        response = await hass.services.async_call(
+            DOMAIN,
+            "create_store",
+            {"entity_id": ENTITY, "name": "Bakery"},
+            blocking=True,
+            return_response=True,
+        )
+        assert response[ENTITY] == {"id": store_id, "name": "Bakery"}
+    with pytest.raises(ServiceValidationError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_already_exists"
+    assert shopping_list.store_filters == {filter_id: edited}
+    assert [args for action, args in action_client.calls if action == "create_store"] == [
+        first_call
+    ]
+
+
+async def test_ineffective_filter_reports_duplicate_when_cleanup_fails(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Keep the duplicate store error when retiring the rejected attempt fails."""
+    action_client.filter_shows_all = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_creation_unconfirmed"
+
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    storage = entry.runtime_data.sync_store._pending_creations
+    with patch.object(storage, "async_save"), pytest.raises(ServiceValidationError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_already_exists"
+    assert [action for action, _ in action_client.calls].count("create_store") == 1
+
+
+async def test_store_retry_refreshes_the_filter_after_pending_lookup(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Restore a filter removed while the action loads the retry record."""
+    action_client.fail_store_response = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "todo_mutation_failed"
+    action_client.fail_store_response = False
+    shopping_list = action_client.lists[0]
+    [filter_id] = shopping_list.store_filters
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    sync_store = entry.runtime_data.sync_store
+    original_get = sync_store.async_get_pending_creation
+
+    async def get_then_remove_filter(key: str) -> Any:
+        """Publish a newer snapshot before returning the persisted retry."""
+        pending = await original_get(key)
+        shopping_list.store_filters.pop(filter_id)
+        await entry.runtime_data.coordinator.async_refresh()
+        return pending
+
+    with patch.object(sync_store, "async_get_pending_creation", side_effect=get_then_remove_filter):
+        await _call(hass, "create_store", name="Bakery")
+    [store_id] = [key for key, name in shopping_list.stores.items() if name == "Bakery"]
+    assert list(shopping_list.store_filters.values()) == [ListStoreFilter([store_id])]
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_store_retry_rechecks_reserved_records_at_the_client(
+    hass: HomeAssistant, action_client: ItemActionsClient, deleted: bool
+) -> None:
+    """Leave a deleted store or a new app filter alone when the client finds it."""
+    action_client.ignore_new_filter = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_creation_unconfirmed"
+    shopping_list = action_client.lists[0]
+    [store_id] = [key for key, name in shopping_list.stores.items() if name == "Bakery"]
+    client = wire.AnyListClient(
+        access_token="access", refresh_token="refresh", user_id="user-1",
+        is_premium_user=True, client_identifier="client-1",
+    )
+
+    def read_lists(resource: str, *, force_refresh: bool = False) -> bytes:
+        """Expose an app-side change on the client's pre-write read."""
+        assert resource == "lists" and force_refresh
+        metadata = wire._field_string(1, "list-1")
+        if deleted:
+            shopping_list.stores.pop(store_id)
+        else:
+            shopping_list.store_filters["app-filter"] = ListStoreFilter([store_id, "costco"])
+            metadata += wire._field_message(
+                9, wire._field_string(1, store_id) + wire._field_string(4, "Bakery")
+            )
+            metadata += wire._field_message(
+                11,
+                wire._field_string(1, "app-filter")
+                + wire._field_string(5, store_id)
+                + wire._field_string(5, "costco"),
+            )
+        return wire._field_message(6, metadata)
+
+    with (
+        patch.object(client, "_read_resource", side_effect=read_lists),
+        patch.object(client, "post") as post,
+        patch.object(action_client, "create_store", side_effect=client.create_store),
+    ):
+        if deleted:
+            with pytest.raises(HomeAssistantError, match="was removed"):
+                await _call(hass, "create_store", name="Bakery")
+        else:
+            await _call(hass, "create_store", name="Bakery")
+        post.assert_not_called()
+
+    if deleted:
+        action_client.ignore_new_filter = False
+        await _call(hass, "create_store", name="Bakery")
+        assert store_id not in shopping_list.stores
+        assert list(shopping_list.stores.values()).count("Bakery") == 1
+    else:
+        assert shopping_list.store_filters == {"app-filter": ListStoreFilter([store_id, "costco"])}
+
+
+@pytest.mark.parametrize(
+    ("remove_store", "renamed"), [(False, False), (True, False), (True, True)]
+)
+async def test_retry_replaces_store_records_deleted_after_readback(
+    hass: HomeAssistant, action_client: ItemActionsClient, remove_store: bool, renamed: bool
+) -> None:
+    """Use new IDs for previously observed store records removed in AnyList."""
+    shopping_list = action_client.lists[0]
+    original_create = action_client.create_store
+
+    def create_and_rename(
+        list_id: str, name: str, ids: tuple[str, str], observed_ids: tuple[str, ...]
+    ) -> bool:
+        """Allow an app-side rename before the creation readback."""
+        wrote = original_create(list_id, name, ids, observed_ids)
+        if renamed:
+            shopping_list.stores[ids[0]] = "Bread Shop"
+        return wrote
+
+    action_client.filter_includes_unassigned = True
+    with (
+        patch.object(action_client, "create_store", side_effect=create_and_rename),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_creation_unconfirmed"
+    [first_call] = [args for action, args in action_client.calls if action == "create_store"]
+    store_id, filter_id = first_call[2]
+    shopping_list.store_filters.pop(filter_id)
+    if remove_store:
+        shopping_list.stores.pop(store_id)
+    await _reload_client(hass, action_client)
+
+    action_client.filter_includes_unassigned = False
+    await _call(hass, "create_store", name="Bakery")
+    [(new_store_id, new_filter_id)] = [
+        args[2] for action, args in action_client.calls if action == "create_store"
+    ][1:]
+    assert (new_store_id != store_id) == remove_store
+    assert new_filter_id != filter_id
+    assert shopping_list.store_filters == {new_filter_id: ListStoreFilter([new_store_id])}
+    assert shopping_list.stores == {
+        "market": "Fish Market", "costco": "Costco", new_store_id: "Bakery"
+    }
+
+
+@pytest.mark.parametrize("flag", ["filter_includes_unassigned", "filter_shows_all"])
+async def test_create_store_rejects_a_filter_that_shows_other_items(
+    hass: HomeAssistant, action_client: ItemActionsClient, flag: str
+) -> None:
+    """Require the saved filter to show only items assigned to the new store."""
+    setattr(action_client, flag, True)
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_creation_unconfirmed"
+
+
+@pytest.mark.parametrize("edit", ["expanded", "replaced"])
+@pytest.mark.parametrize("interruption", ["readback", "timeout", "timeout_offline"])
+async def test_retry_distinguishes_filter_edits_from_a_failed_readback(
+    hass: HomeAssistant, action_client: ItemActionsClient, edit: str, interruption: str
+) -> None:
+    """Keep a failed readback unconfirmed until the filter is edited or replaced."""
+    action_client.filter_includes_unassigned = True
+    action_client.fail_store_response = interruption != "readback"
+    create_store = action_client.create_store
+
+    def create_then_interrupt_reads(*args: Any) -> bool:
+        """Make the immediate read unavailable for one timeout scenario."""
+        try:
+            return create_store(*args)
+        finally:
+            if interruption == "timeout_offline":
+                action_client.fail_reads = True
+
+    with (
+        patch.object(action_client, "create_store", side_effect=create_then_interrupt_reads),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == (
+        "store_creation_unconfirmed" if interruption == "readback" else "todo_mutation_failed"
+    )
+    action_client.fail_reads = False
+    action_client.fail_store_response = False
+    shopping_list = action_client.lists[0]
+    [(filter_id, failed_filter)] = shopping_list.store_filters.items()
+    await _reload_client(hass, action_client)
+
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_creation_unconfirmed"
+    assert shopping_list.store_filters == {filter_id: failed_filter}
+
+    if edit == "replaced":
+        shopping_list.store_filters.pop(filter_id)
+        filter_id = "replacement"
+        edited_filter = failed_filter
+    else:
+        edited_filter = ListStoreFilter(
+            [*failed_filter.store_ids, "costco"], includes_unassigned_items=True
+        )
+    shopping_list.store_filters[filter_id] = edited_filter
+    await _call(hass, "create_store", name="Bakery")
+    assert shopping_list.store_filters == {filter_id: edited_filter}
+    assert [op for op, _ in action_client.calls].count("create_store") == 1
+
+
+async def test_store_retry_preserves_evidence_of_a_filter_edit_across_a_second_timeout(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Keep the first filter observation while recovering a missing store."""
+    shopping_list = action_client.lists[0]
+    create_store = action_client.create_store
+
+    def save_only_filter(list_id: str, name: str, ids: tuple[str, str], *args: Any) -> bool:
+        """Simulate a partial save where the filter reached AnyList first."""
+        wrote = create_store(list_id, name, ids, *args)
+        shopping_list.stores.pop(ids[0])
+        return wrote
+
+    with (
+        patch.object(action_client, "create_store", side_effect=save_only_filter),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_creation_unconfirmed"
+    [(filter_id, original_filter)] = shopping_list.store_filters.items()
+    [store_id] = original_filter.store_ids
+    edited = ListStoreFilter([store_id, "costco"])
+    shopping_list.store_filters[filter_id] = edited
+
+    action_client.fail_store_response = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "todo_mutation_failed"
+    assert shopping_list.stores[store_id] == "Bakery"
+    action_client.fail_store_response = False
+    await _reload_client(hass, action_client)
+
+    await _call(hass, "create_store", name="Bakery")
+    assert shopping_list.store_filters == {filter_id: edited}
+    assert [op for op, _ in action_client.calls].count("create_store") == 2
+
+
+@pytest.mark.parametrize("action", ["add_item", "update_item"])
+async def test_item_write_checks_store_mapping_at_client_read(
+    hass: HomeAssistant, action_client: ItemActionsClient, action: str
+) -> None:
+    """Reject the service call before sending any fields for a remapped store name."""
+    client = wire.AnyListClient(
+        access_token="access", refresh_token="refresh", user_id="user-1",
+        is_premium_user=True, client_identifier="client-1",
+    )
+    item = wire._field_string(1, "item-1") + wire._field_string(16, "costco")
+    list_id = wire._field_string(1, "list-1")
+    metadata = list_id + b"".join(
+        wire._field_message(9, wire._field_string(1, key) + wire._field_string(4, name))
+        for key, name in (("market", "Seafood"), ("replacement", "Fish Market"))
+    )
+    fresh = wire._field_message(1, list_id + wire._field_message(4, item))
+    fresh += wire._field_message(6, metadata)
+    if action == "add_item":
+        target, method = {"name": "Salmon"}, "add_item_with_details"
+    else:
+        target, method = {"item": "item-1"}, "update_item_details"
+    with (
+        patch.object(client, "_read_resource", return_value=fresh),
+        patch.object(client, "post") as post,
+        patch.object(action_client, method, side_effect=getattr(client, method)),
+        pytest.raises(ServiceValidationError) as exc,
+    ):
+        await _call(hass, action, **target, quantity="7", stores="Fish Market")
+    assert exc.value.translation_key == "store_selection_changed"
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ["add_item", "update_item"])
+async def test_item_write_detects_a_store_name_remapped_before_readback(
+    hass: HomeAssistant, action_client: ItemActionsClient, action: str
+) -> None:
+    """Report a changed name mapping even when the written IDs are visible."""
+    shopping_list = action_client.lists[0]
+    if action == "add_item":
+        target, method = {"name": "Salmon"}, "add_item_with_details"
+    else:
+        target, method = {"item": "item-1"}, "update_item_details"
+    write = getattr(action_client, method)
+
+    def write_then_remap(*args: Any) -> Any:
+        """Keep the assigned ID while exposing a different store under its old name."""
+        result = write(*args)
+        shopping_list.stores.update({"market": "Seafood", "replacement": "Fish Market"})
+        return result
+
+    with (
+        patch.object(action_client, method, side_effect=write_then_remap),
+        pytest.raises(ServiceValidationError) as exc,
+    ):
+        await _call(hass, action, **target, stores=["Fish Market"])
+    assert exc.value.translation_key == "store_selection_changed"
+    assert shopping_list.items[-1].store_ids == ["market"]
+
+
+async def test_replace_and_clear_stores(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Replace stores on a reused item and clear them with a store-only update."""
+    await _call(hass, "add_item", name="milk", stores=["Fish Market"])
+    [item] = action_client.lists[0].items
+    assert (item.id, item.is_checked, item.store_ids) == ("item-1", False, ["market"])
+    assert _stores(hass, "item-1") == ["Fish Market"]
+    await _call(hass, "update_item", item="item-1", stores=[])
+    assert item.store_ids == []
+    assert (item.category, item.quantity, item.details) == ("bread", "2", "Bakery")
+    assert _stores(hass, "item-1") == []
+
+
+@pytest.mark.parametrize(
+    ("action", "name_arg", "additional_stores", "error"),
+    [
+        ("add_item", {"name": "Milk"}, {}, "store_not_found"),
+        ("update_item", {"item": "Milk"}, {"duplicate": "Costco"}, "store_ambiguous"),
+    ],
+)
+async def test_invalid_stores_abort_before_mutation(
+    hass: HomeAssistant,
+    action_client: ItemActionsClient,
+    action: str,
+    name_arg: dict[str, str],
+    additional_stores: dict[str, str],
+    error: str,
+) -> None:
+    """Reject names outside the target list and duplicate names before writes."""
+    action_client.lists[0].stores.update(additional_stores)
+    action_client.lists.append(fake_list("list-2", stores={"market": "Other Store"}))
+    names = ["Costco"] if additional_stores else ["Fish Market", "Other Store"]
+    original = deepcopy(action_client.lists[0])
+    with pytest.raises(ServiceValidationError) as exc:
+        await _call(hass, action, **name_arg, stores=names, notes="new notes")
+    assert exc.value.translation_key == error
+    assert action_client.lists[0] == original
+
+
+async def test_unconfirmed_stores_raise(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Report a mismatch if AnyList acknowledges a write without storing it."""
+    action_client.ignore_store_write = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "update_item", item="item-1", stores=["Fish Market"])
+    assert exc.value.translation_key == "item_stores_unconfirmed"
+    assert _stores(hass, "item-1") == ["Costco"]
+
+
+async def test_unconfirmed_reused_item_stays_checked_for_retry(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Keep the same item eligible for reuse when a store change fails."""
+    action_client.ignore_store_write = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "add_item", name="Milk", stores=["Fish Market"])
+    assert exc.value.translation_key == "item_stores_unconfirmed"
+    [item] = action_client.lists[0].items
+    assert item.is_checked
+    assert item.store_ids == ["costco"]
+
+    action_client.ignore_store_write = False
+    await _call(hass, "add_item", name="Milk", stores=["Fish Market"])
+    assert action_client.lists[0].items == [item]
+    assert (item.id, item.is_checked, item.store_ids) == ("item-1", False, ["market"])
+
+
+async def test_checked_reuse_confirms_membership_on_the_client_read_before_uncheck(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Keep the item checked when its membership disappears just before reopening."""
+    shopping_list = action_client.lists[0]
+    [item] = shopping_list.items
+    client = wire.AnyListClient(
+        access_token="access", refresh_token="refresh", user_id="user-1",
+        is_premium_user=True, client_identifier="client-1",
+    )
+
+    def read_lists(resource: str, *, force_refresh: bool = False) -> bytes:
+        """Return the item's current membership after a concurrent removal."""
+        assert resource == "lists" and force_refresh
+        assert item.store_ids == ["market"]
+        item.store_ids = []
+        raw_item = wire._field_string(1, item.id) + wire._field_string(4, item.name)
+        list_id = wire._field_string(1, shopping_list.id)
+        metadata = list_id + wire._field_message(
+            9, wire._field_string(1, "market") + wire._field_string(4, "Fish Market")
+        )
+        return wire._field_message(1, list_id + wire._field_message(4, raw_item)) + (
+            wire._field_message(6, metadata)
+        )
+
+    request = {"name": "Milk", "stores": ["Fish Market"]}
+    with (
+        patch.object(client, "_read_resource", side_effect=read_lists),
+        patch.object(client, "post") as post,
+        patch.object(action_client, "uncheck_item", side_effect=client.uncheck_item),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "item_stores_unconfirmed"
+    assert item.is_checked
+    post.assert_not_called()
+
+    await _call(hass, "add_item", **request)
+    assert shopping_list.items == [item]
+    assert not item.is_checked and item.store_ids == ["market"]
 
 
 async def test_updates_read_fresh_cloud_values(
@@ -237,6 +1417,9 @@ async def test_duplicate_names_require_uid(
         ("update_item", {"item": "item-1"}),
         ("add_item", {"name": "  "}),
         ("add_item", {"name": "Bread", "notes": None}),
+        ("add_item", {"name": "Bread", "stores": None}),
+        ("add_item", {"name": "Bread", "stores": {"name": "Costco"}}),
+        ("update_item", {"item": "item-1", "stores": [None]}),
         ("update_item", {"item": "item-1", "description": "Bakery"}),
     ],
 )
