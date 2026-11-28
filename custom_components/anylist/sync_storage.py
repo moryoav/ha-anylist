@@ -26,11 +26,12 @@ _PENDING_CREATION_TTL = 24 * 60 * 60
 
 
 class PendingCreation(TypedDict):
-    """The identity, alternative request keys, and expiry of an unfinished creation."""
+    """An unfinished creation with its request keys, observed IDs, and expiry."""
 
     values: list[str]
     aliases: list[str]
     expires_at: float
+    observed_ids: list[str]
 
 
 class AnyListSyncStore:
@@ -62,37 +63,40 @@ class AnyListSyncStore:
         """Drop expired records and give older records an initial expiry."""
         records = await self._pending_creations.async_load() or {}
         now = time.time()
+        default_expiry = now + _PENDING_CREATION_TTL
         active: dict[str, PendingCreation] = {}
         for key, saved in records.items():
-            values, aliases = (saved, []) if isinstance(saved, list) else (
-                saved["values"], saved["aliases"]
-            )
-            expires_at = (
-                now + _PENDING_CREATION_TTL
-                if isinstance(saved, list)
-                else saved.get("expires_at", now + _PENDING_CREATION_TTL)
-            )
-            if expires_at > now:
-                active[key] = PendingCreation(values=values, aliases=aliases, expires_at=expires_at)
+            if isinstance(saved, list):
+                record = PendingCreation(
+                    values=saved, aliases=[], expires_at=default_expiry, observed_ids=[]
+                )
+            else:
+                record = PendingCreation(
+                    values=saved["values"],
+                    aliases=saved["aliases"],
+                    expires_at=saved.get("expires_at", default_expiry),
+                    observed_ids=saved.get("observed_ids", []),
+                )
+            if record["expires_at"] > now:
+                active[key] = record
         if active != records:
             await self._pending_creations.async_save(dict(active))
         return active
 
-    async def async_get_pending_creation(self, key: str) -> list[str] | None:
+    async def async_get_pending_creation(self, key: str) -> PendingCreation | None:
         """Read an unfinished creation independently of the sync snapshots."""
         async with self._creation_lock:
             records = await self._async_load_pending_creations()
-            record = records.get(key)
-            return record["values"] if record is not None else None
+            return records.get(key)
 
     async def async_match_pending_creation(
         self, keys: tuple[str, ...]
-    ) -> tuple[str, list[str]] | None:
+    ) -> tuple[str, PendingCreation] | None:
         """Find one retry by any of its request keys, including its original key."""
         async with self._creation_lock:
             records = await self._async_load_pending_creations()
             matches = [
-                (key, record["values"])
+                (key, record)
                 for key, record in records.items()
                 if key in keys or any(alias in keys for alias in record["aliases"])
             ]
@@ -103,9 +107,14 @@ class AnyListSyncStore:
         return matches[0] if matches else None
 
     async def async_set_pending_creation(
-        self, key: str, values: list[str] | None, *, aliases: tuple[str, ...] = ()
+        self,
+        key: str,
+        values: list[str] | None,
+        *,
+        aliases: tuple[str, ...] = (),
+        observed_ids: tuple[str, ...] = (),
     ) -> None:
-        """Save a creation's identity before writing to AnyList, or clear it."""
+        """Save a creation's identity and confirmed IDs, or clear the attempt."""
         async with self._creation_lock:
             records = await self._async_load_pending_creations()
             previous = records.get(key)
@@ -115,9 +124,13 @@ class AnyListSyncStore:
                     values=values,
                     aliases=list(aliases),
                     expires_at=time.time() + _PENDING_CREATION_TTL,
+                    observed_ids=sorted(observed_ids),
                 )
                 if previous is not None and previous["values"] == values:
                     record["expires_at"] = previous["expires_at"]
+                    record["observed_ids"] = sorted(
+                        {*previous["observed_ids"], *observed_ids}
+                    )
             if previous == record:
                 return
             updated: dict[str, PendingCreation | list[str]] = dict(records)

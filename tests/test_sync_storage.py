@@ -256,10 +256,10 @@ async def test_reconfigure_then_remove_deletes_the_accounts_saved_contents(hass)
             hass, "new@example.com", "secret", account_id="user-1"
         )
     assert reconfigured is store
-    assert await reconfigured.async_get_pending_creation("retry") == ["original-item"]
+    assert (await reconfigured.async_get_pending_creation("retry"))["values"] == ["original-item"]
     await async_remove_sync_store(hass, "new@example.com", account_id="user-1")
     assert await store.store.async_load() is None
-    assert await other.async_get_pending_creation("retry") == ["other-item"]
+    assert (await other.async_get_pending_creation("retry"))["values"] == ["other-item"]
     assert (await other.store.async_load())["resources"] == {"lists": "other-account"}
     hass.data.pop("anylist_sync_stores")
     for email in ("old@example.com", "new@example.com"):
@@ -284,7 +284,7 @@ async def test_pending_creations_expire_after_reload(hass, hass_storage):
         hass.data.pop("anylist_sync_stores")
         restored = await async_get_sync_store(hass, "user@example.com")
         assert await restored.async_match_pending_creation(("alias",)) is None
-        assert await restored.async_get_pending_creation("active") == ["new-id"]
+        assert (await restored.async_get_pending_creation("active"))["values"] == ["new-id"]
         saved = hass_storage[f"{DOMAIN}.pending_creations.{store.key}"]["data"]
         assert set(saved) == {"active"}
 

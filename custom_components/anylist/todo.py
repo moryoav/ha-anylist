@@ -363,14 +363,18 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 match = await sync_store.async_match_pending_creation(creation_aliases)
                 if match is not None:
                     creation_key, pending = match
-                    item_id = pending[0]
+                    values = pending["values"]
+                    item_id = values[0]
                     saved = next(
                         (item for item in self.shopping_list.items if item.id == item_id),
                         None,
                     )
                     if saved is not None:
                         await sync_store.async_set_pending_creation(
-                            creation_key, pending, aliases=creation_aliases
+                            creation_key,
+                            values,
+                            aliases=creation_aliases,
+                            observed_ids=(item_id,),
                         )
                         # Native to-do actions can delete the item during the save.
                         current_list = self.shopping_list
@@ -397,7 +401,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                             await self._async_uncheck_reused_item(item_id, store_ids)
                         await sync_store.async_set_pending_creation(creation_key, None)
                         return
-                    if pending[1:] == ["uncheck"]:
+                    if item_id in pending["observed_ids"] or values[1:] == ["uncheck"]:
                         await sync_store.async_set_pending_creation(creation_key, None)
                         creation_key = name_key
                         item_id = None
@@ -520,12 +524,20 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             await self._async_refresh_list()
             shopping_list = self.shopping_list
             stores = shopping_list.stores
+            filters = shopping_list.store_filters
             sync_store = self._config_entry.runtime_data.sync_store
             pending = await sync_store.async_get_pending_creation(creation_key)
-            saved_name, store_id, filter_id = pending or [name, *new_store_ids()]
-            if stores.get(store_id, saved_name) != saved_name:
+            observed_ids = pending["observed_ids"] if pending else []
+            saved_name, store_id, filter_id = (
+                pending["values"] if pending else [name, *new_store_ids()]
+            )
+            if stores.get(store_id, saved_name) != saved_name or (
+                store_id in observed_ids and store_id not in stores
+            ):
                 saved_name = name
                 store_id, filter_id = new_store_ids()
+            elif filter_id in observed_ids and filter_id not in filters:
+                filter_id = _generate_id()
             if any(
                 identifier != store_id and normalize_item_name(existing) == normalized
                 for identifier, existing in stores.items()
@@ -534,7 +546,6 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     translation_domain=DOMAIN, translation_key="store_already_exists"
                 )
             if stores.get(store_id) == saved_name:
-                filters = shopping_list.store_filters
                 if any(store_id in store_filter.store_ids for store_filter in filters.values()):
                     await sync_store.async_set_pending_creation(creation_key, None)
                     return {"id": store_id, "name": saved_name}
@@ -545,8 +556,15 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                         translation_domain=DOMAIN, translation_key="store_already_exists"
                     )
             # The server might save a record before the request times out.
+            values = [saved_name, store_id, filter_id]
             await sync_store.async_set_pending_creation(
-                creation_key, [saved_name, store_id, filter_id]
+                creation_key,
+                values,
+                observed_ids=tuple(
+                    identifier
+                    for identifier, records in ((store_id, stores), (filter_id, filters))
+                    if identifier in records
+                ),
             )
             await self._async_call_client(
                 "create store",
@@ -562,6 +580,17 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 shopping_list.store_filters.get(filter_id) == ListStoreFilter([store_id])
             )
             if not (store_saved and filter_saved):
+                await sync_store.async_set_pending_creation(
+                    creation_key,
+                    values,
+                    observed_ids=tuple(
+                        identifier for identifier, present in (
+                            (store_id, store_saved),
+                            (filter_id, filter_id in shopping_list.store_filters),
+                        )
+                        if present
+                    ),
+                )
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
                     translation_key="store_creation_unconfirmed",
@@ -809,9 +838,23 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 store_ids or (),
                 item_id,
             )
-        await self._async_refresh_after_mutation(
-            created.id if store_ids is not None else None, store_ids
-        )
+        try:
+            await self._async_refresh_after_mutation(
+                created.id if store_ids is not None else None, store_ids
+            )
+        except HomeAssistantError as err:
+            if (
+                creation_key is not None
+                and err.translation_key == "item_stores_unconfirmed"
+                and any(item.id == created.id for item in self.shopping_list.items)
+            ):
+                await sync_store.async_set_pending_creation(
+                    creation_key,
+                    [created.id],
+                    aliases=creation_aliases,
+                    observed_ids=(created.id,),
+                )
+            raise
         if creation_key is not None:
             await sync_store.async_set_pending_creation(creation_key, None)
 

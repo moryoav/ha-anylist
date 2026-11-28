@@ -406,6 +406,35 @@ async def test_retry_an_unsaved_add_checks_current_items(
     assert shopping_list.items[1:] == matches
 
 
+async def test_retry_replaces_an_item_deleted_after_readback(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Use a new ID if a saved item was removed before the next add."""
+    shopping_list = action_client.lists[0]
+    original_add = action_client.add_item_with_details
+
+    def add_without_stores(*args: Any) -> Any:
+        """Leave an item visible without confirming its stores."""
+        added = original_add(*args)
+        added.store_ids = []
+        return added
+
+    request = {"name": "Salmon", "stores": ["Fish Market"]}
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=add_without_stores),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "item_stores_unconfirmed"
+    removed = shopping_list.items.pop()
+    await _reload_client(hass, action_client)
+
+    await _call(hass, "add_item", **request)
+    [added] = shopping_list.items[1:]
+    assert added.id != removed.id
+    assert added.store_ids == ["market"]
+
+
 async def test_retry_detects_deletion_during_pending_save(
     hass: HomeAssistant, action_client: ItemActionsClient
 ) -> None:
@@ -431,10 +460,14 @@ async def test_retry_detects_deletion_during_pending_save(
     original_save = sync_store.async_set_pending_creation
 
     async def save_then_delete(
-        key: str, values: list[str] | None, *, aliases: tuple[str, ...] = ()
+        key: str,
+        values: list[str] | None,
+        *,
+        aliases: tuple[str, ...] = (),
+        observed_ids: tuple[str, ...] = (),
     ) -> None:
         """Publish the deleted item before the retry continues after saving."""
-        await original_save(key, values, aliases=aliases)
+        await original_save(key, values, aliases=aliases, observed_ids=observed_ids)
         if values is not None:
             shopping_list.items.remove(added)
             await entry.runtime_data.coordinator.async_refresh()
@@ -581,6 +614,36 @@ async def test_retry_a_store_with_an_edited_filter(
     assert [args for action, args in action_client.calls if action == "create_store"] == [
         first_call
     ]
+
+
+@pytest.mark.parametrize("remove_store", [False, True])
+async def test_retry_replaces_store_records_deleted_after_readback(
+    hass: HomeAssistant, action_client: ItemActionsClient, remove_store: bool
+) -> None:
+    """Use new IDs for previously observed store records removed in AnyList."""
+    action_client.filter_includes_unassigned = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_creation_unconfirmed"
+    [first_call] = [args for action, args in action_client.calls if action == "create_store"]
+    store_id, filter_id = first_call[2]
+    shopping_list = action_client.lists[0]
+    shopping_list.store_filters.pop(filter_id)
+    if remove_store:
+        shopping_list.stores.pop(store_id)
+    await _reload_client(hass, action_client)
+
+    action_client.filter_includes_unassigned = False
+    await _call(hass, "create_store", name="Bakery")
+    [(new_store_id, new_filter_id)] = [
+        args[2] for action, args in action_client.calls if action == "create_store"
+    ][1:]
+    assert (new_store_id != store_id) == remove_store
+    assert new_filter_id != filter_id
+    assert shopping_list.store_filters == {new_filter_id: ListStoreFilter([new_store_id])}
+    assert shopping_list.stores == {
+        "market": "Fish Market", "costco": "Costco", new_store_id: "Bakery"
+    }
 
 
 @pytest.mark.parametrize("flag", ["filter_includes_unassigned", "filter_shows_all"])

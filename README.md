@@ -233,8 +233,8 @@ Use `stores: []` to clear its assignments, or omit `stores` to keep them when
 updating or reusing a checked item.
 
 If adding a new item reports an error after saving the item, repeat the action
-within 24 hours with the same data. The integration uses the saved item to finish the
-store assignment.
+within 24 hours with the same data. The integration uses the saved item to finish
+the store assignment.
 
 ```yaml
 action: anylist.update_item
