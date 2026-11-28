@@ -1178,6 +1178,33 @@ async def test_update_item_checks_store_mapping_at_client_read(
     post.assert_not_called()
 
 
+@pytest.mark.parametrize("action", ["add_item", "update_item"])
+async def test_item_write_detects_a_store_name_remapped_before_readback(
+    hass: HomeAssistant, action_client: ItemActionsClient, action: str
+) -> None:
+    """Report a changed name mapping even when the written IDs are visible."""
+    shopping_list = action_client.lists[0]
+    if action == "add_item":
+        target, method = {"name": "Salmon"}, "add_item_with_details"
+    else:
+        target, method = {"item": "item-1"}, "update_item_details"
+    write = getattr(action_client, method)
+
+    def write_then_remap(*args: Any) -> Any:
+        """Keep the assigned ID while exposing a different store under its old name."""
+        result = write(*args)
+        shopping_list.stores.update({"market": "Seafood", "replacement": "Fish Market"})
+        return result
+
+    with (
+        patch.object(action_client, method, side_effect=write_then_remap),
+        pytest.raises(ServiceValidationError) as exc,
+    ):
+        await _call(hass, action, **target, stores=["Fish Market"])
+    assert exc.value.translation_key == "store_selection_changed"
+    assert shopping_list.items[-1].store_ids == ["market"]
+
+
 async def test_replace_and_clear_stores(
     hass: HomeAssistant, action_client: ItemActionsClient
 ) -> None:

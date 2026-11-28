@@ -396,12 +396,12 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                                 saved, None, None, category_change, store_ids, stores,
                                 expected_item_name=name, rename_retry_key=creation_key,
                             )
-                            await self._async_refresh_after_mutation(item_id, store_ids)
+                            await self._async_refresh_after_mutation(item_id, store_ids, stores)
                             saved = await self._async_get_retry_item(item_id, name, creation_key)
                             self._confirm_item_category(item_id, category, category_id, category_set_id)
                         if saved.is_checked:
                             await self._async_uncheck_reused_item(
-                                item_id, store_ids, name=name, creation_key=creation_key
+                                item_id, store_ids, stores, name=name, creation_key=creation_key
                             )
                             self._confirm_item_category(item_id, category, category_id, category_set_id)
                         await sync_store.async_finish_pending_creation(creation_key)
@@ -708,7 +708,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             await self._async_update_item_fields(
                 current, quantity, notes, selected, store_ids, stores
             )
-            await self._async_refresh_after_mutation(current.id, store_ids)
+            await self._async_refresh_after_mutation(current.id, store_ids, stores)
 
     def _resolve_item_category(
         self, name: str | None, category_id: str | None, category_set_id: str | None
@@ -881,12 +881,12 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     creation_key, [existing_item.uid, "uncheck"], aliases=creation_aliases,
                     observed_ids=(existing_item.uid,),
                 )
-                await self._async_refresh_after_mutation(existing_item.uid, store_ids)
+                await self._async_refresh_after_mutation(existing_item.uid, store_ids, store_names)
                 await self._async_get_retry_item(existing_item.uid, item.summary, creation_key)
-                self._check_store_selection(store_names, store_ids)
                 self._confirm_item_category(existing_item.uid, category, category_id, category_set_id)
             await self._async_uncheck_reused_item(
-                existing_item.uid, store_ids, name=item.summary, creation_key=creation_key
+                existing_item.uid, store_ids, store_names,
+                name=item.summary, creation_key=creation_key,
             )
             if creation_key is not None and existing_item.uid is not None:
                 self._confirm_item_category(existing_item.uid, category, category_id, category_set_id)
@@ -962,7 +962,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         await self._async_refresh_list()
         try:
             if store_ids is not None:
-                self._confirm_item_stores(created.id, store_ids)
+                self._confirm_item_stores(created.id, store_ids, store_names)
                 self._confirm_item_category(created.id, category, category_id, category_set_id)
         except HomeAssistantError:
             if (
@@ -980,7 +980,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             await sync_store.async_finish_pending_creation(creation_key, observed_ids=(created.id,))
 
     async def _async_uncheck_reused_item(
-        self, item_id: str | None, store_ids: list[str] | None, *,
+        self, item_id: str | None, store_ids: list[str] | None, store_names: list[str] | None, *,
         name: str, creation_key: str | None,
     ) -> None:
         """Make a reused item active and confirm it for store-aware actions."""
@@ -989,7 +989,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             "uncheck reused todo item", self._client.uncheck_item, self._list_id, item_id,
             *retry_args, rename_retry_key=creation_key,
         )
-        await self._async_refresh_after_mutation(item_id, store_ids)
+        await self._async_refresh_after_mutation(item_id, store_ids, store_names)
         if creation_key is not None and item_id is not None:
             await self._async_get_retry_item(item_id, name, creation_key)
         if store_ids is not None and not any(
@@ -1103,15 +1103,20 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             )
 
     async def _async_refresh_after_mutation(
-        self, item_id: str | None = None, store_ids: list[str] | None = None
+        self, item_id: str | None = None, store_ids: list[str] | None = None,
+        store_names: list[str] | None = None,
     ) -> None:
         """Publish the latest list and confirm any requested store membership."""
         await self._async_refresh_list()
         if store_ids is not None:
-            self._confirm_item_stores(item_id, store_ids)
+            self._confirm_item_stores(item_id, store_ids, store_names)
 
-    def _confirm_item_stores(self, item_id: str | None, store_ids: list[str]) -> None:
-        """Require the current list to show the requested store memberships."""
+    def _confirm_item_stores(
+        self, item_id: str | None, store_ids: list[str], store_names: list[str] | None
+    ) -> None:
+        """Confirm store names and item memberships against the same list."""
+        if store_names is not None:
+            self._check_store_selection(store_names, store_ids)
         requested = set(store_ids)
         if not any(
             item.id == item_id and set(item.store_ids) == requested
