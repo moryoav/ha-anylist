@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import hashlib
 import json
 import logging
@@ -566,7 +567,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     return {"id": store_id, "name": saved_name}
                 if filter_id in filters:
                     # Preserve the existing filter settings on the duplicate store.
-                    await sync_store.async_finish_pending_creation(creation_key)
+                    with suppress(HomeAssistantError):
+                        await sync_store.async_finish_pending_creation(creation_key)
                     raise ServiceValidationError(
                         translation_domain=DOMAIN, translation_key="store_already_exists"
                     )

@@ -734,6 +734,23 @@ async def test_retry_a_store_with_an_edited_filter(
     ]
 
 
+async def test_ineffective_filter_reports_duplicate_when_cleanup_fails(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Keep the duplicate store error when retiring the rejected attempt fails."""
+    action_client.filter_shows_all = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_creation_unconfirmed"
+
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    storage = entry.runtime_data.sync_store._pending_creations
+    with patch.object(storage, "async_save"), pytest.raises(ServiceValidationError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_already_exists"
+    assert [action for action, _ in action_client.calls].count("create_store") == 1
+
+
 @pytest.mark.parametrize(
     ("remove_store", "renamed"), [(False, False), (True, False), (True, True)]
 )
