@@ -6,10 +6,10 @@ import asyncio
 from hashlib import sha256
 import math
 import time
-from typing import Any
+from typing import Any, TypedDict
 
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.storage import Store
 
 from .client import (
@@ -22,6 +22,13 @@ from .const import ANYLIST_LOGIN_TIMEOUT, DOMAIN
 from .sync import SyncGate
 
 _STORES = f"{DOMAIN}_sync_stores"
+
+
+class PendingCreation(TypedDict):
+    """The values and alternative request keys for an unfinished creation."""
+
+    values: list[str]
+    aliases: list[str]
 
 
 class AnyListSyncStore:
@@ -44,7 +51,7 @@ class AnyListSyncStore:
         self._account_store: AnyListSyncStore | None = None
         self._loaded = False
         self._load_lock = asyncio.Lock()
-        self._pending_creations: Store[dict[str, list[str]]] = Store(
+        self._pending_creations: Store[dict[str, PendingCreation]] = Store(
             hass, 1, f"{DOMAIN}.pending_creations.{key}", private=True, atomic_writes=True
         )
         self._creation_lock = asyncio.Lock()
@@ -53,19 +60,44 @@ class AnyListSyncStore:
         """Read an unfinished creation independently of the sync snapshots."""
         async with self._creation_lock:
             records = await self._pending_creations.async_load() or {}
-            return records.get(key)
+            record = records.get(key)
+            return record["values"] if record is not None else None
 
-    async def async_set_pending_creation(self, key: str, values: list[str] | None) -> None:
+    async def async_match_pending_creation(
+        self, keys: tuple[str, ...]
+    ) -> tuple[str, list[str]] | None:
+        """Find one retry by any of its request keys, including its original key."""
+        async with self._creation_lock:
+            records = await self._pending_creations.async_load() or {}
+            matches = [
+                (key, record["values"])
+                for key, record in records.items()
+                if key in keys or any(alias in keys for alias in record["aliases"])
+            ]
+        if len(matches) > 1:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="item_retry_ambiguous"
+            )
+        return matches[0] if matches else None
+
+    async def async_set_pending_creation(
+        self, key: str, values: list[str] | None, *, aliases: tuple[str, ...] = ()
+    ) -> None:
         """Save a creation's identity before writing to AnyList, or clear it."""
         async with self._creation_lock:
             records = await self._pending_creations.async_load() or {}
-            if records.get(key) == values:
+            record = (
+                PendingCreation(values=values, aliases=list(aliases))
+                if values is not None
+                else None
+            )
+            if records.get(key) == record:
                 return
             updated = dict(records)
-            if values is None:
+            if record is None:
                 updated.pop(key)
             else:
-                updated[key] = values
+                updated[key] = record
             await self._pending_creations.async_save(updated)
             if await self._pending_creations.async_load() != updated:
                 raise HomeAssistantError(

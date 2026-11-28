@@ -346,22 +346,32 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             await self._async_refresh_list()
             store_ids = self._resolve_store_ids(stores)
             creation_key = None
+            creation_aliases: tuple[str, ...] = ()
             item_id = None
             if store_ids is not None:
-                # A recreated store still represents the same request by name.
-                creation_key = self._creation_key(
-                    "item", name, quantity, notes, category, category_id,
-                    category_set_id, sorted(set(stores or ())),
+                # A store can be renamed or recreated while a retry is pending.
+                item_fields = (name, quantity, notes, category, category_id, category_set_id)
+                name_key = self._creation_key(
+                    "item", *item_fields, sorted(set(stores or ()))
                 )
+                store_id_key = self._creation_key(
+                    "item_store_ids", *item_fields, sorted(store_ids)
+                )
+                creation_key = name_key
+                creation_aliases = (name_key, store_id_key)
                 sync_store = self._config_entry.runtime_data.sync_store
-                pending = await sync_store.async_get_pending_creation(creation_key)
-                if pending:
+                match = await sync_store.async_match_pending_creation(creation_aliases)
+                if match is not None:
+                    creation_key, pending = match
                     item_id = pending[0]
                     saved = next(
                         (item for item in self.shopping_list.items if item.id == item_id),
                         None,
                     )
                     if saved is not None:
+                        await sync_store.async_set_pending_creation(
+                            creation_key, pending, aliases=creation_aliases
+                        )
                         if set(saved.store_ids) != set(store_ids):
                             await self._async_update_item_fields(
                                 saved, None, None, None, store_ids
@@ -376,6 +386,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                         return
                     if pending[1:] == ["uncheck"]:
                         await sync_store.async_set_pending_creation(creation_key, None)
+                        creation_key = name_key
                         item_id = None
 
             if item_id is None:
@@ -396,6 +407,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 category_set_id=category_set_id,
                 store_ids=store_ids,
                 creation_key=creation_key,
+                creation_aliases=creation_aliases,
                 item_id=item_id,
             )
 
@@ -651,6 +663,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         category_set_id: str | None = None,
         store_ids: list[str] | None = None,
         creation_key: str | None = None,
+        creation_aliases: tuple[str, ...] = (),
         item_id: str | None = None,
     ) -> None:
         """Use the list's settings and apply stores to new or reused items."""
@@ -700,7 +713,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             if creation_key is not None and existing_item.uid is not None:
                 sync_store = self._config_entry.runtime_data.sync_store
                 await sync_store.async_set_pending_creation(
-                    creation_key, [existing_item.uid, "uncheck"]
+                    creation_key, [existing_item.uid, "uncheck"], aliases=creation_aliases
                 )
             await self._async_uncheck_reused_item(existing_item.uid, store_ids)
             if creation_key is not None and existing_item.uid is not None:
@@ -711,7 +724,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             if item_id is None:
                 item_id = _generate_id()
             sync_store = self._config_entry.runtime_data.sync_store
-            await sync_store.async_set_pending_creation(creation_key, [item_id])
+            await sync_store.async_set_pending_creation(
+                creation_key, [item_id], aliases=creation_aliases
+            )
 
         at_top = inserts_new_items_at_top(self.shopping_list)
         if selected is not None:

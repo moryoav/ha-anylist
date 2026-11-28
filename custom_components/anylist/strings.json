@@ -193,6 +193,9 @@
     "creation_state_save_failed": {
       "message": "Home Assistant could not save the information needed to retry this AnyList action."
     },
+    "item_retry_ambiguous": {
+      "message": "More than one unfinished AnyList item addition matches this request."
+    },
     "todo_item_not_found": {
       "message": "The item was not found in this AnyList shopping list."
     },

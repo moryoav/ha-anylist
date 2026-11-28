@@ -301,7 +301,7 @@ async def test_create_store_and_assign_an_item(
 
 
 @pytest.mark.parametrize(
-    "interruption", ["unconfirmed", "timeout", "checked", "recreated_store"]
+    "interruption", ["unconfirmed", "timeout", "checked", "recreated_store", "renamed_store"]
 )
 async def test_retry_an_add_with_unconfirmed_stores(
     hass: HomeAssistant, action_client: ItemActionsClient, interruption: str
@@ -332,18 +332,22 @@ async def test_retry_an_add_with_unconfirmed_stores(
     assert added.id != existing.id and added.store_ids == []
     added.is_checked = interruption == "checked"
     store_id = "market"
+    store_name = "Fish Market"
     if interruption == "recreated_store":
-        store_name = shopping_list.stores.pop(store_id)
+        shopping_list.stores.pop(store_id)
         store_id = "new-market"
+        shopping_list.stores[store_id] = store_name
+    if interruption == "renamed_store":
+        store_name = "Seafood"
         shopping_list.stores[store_id] = store_name
 
     await _reload_client(hass, action_client)
-    await _call(hass, "add_item", name="Salmon", stores=["Fish Market"])
+    await _call(hass, "add_item", name="Salmon", stores=[store_name])
     assert shopping_list.items[1:] == [existing, added]
     assert existing.store_ids == []
     assert not added.is_checked
     assert added.store_ids == [store_id]
-    assert _stores(hass, added.id) == ["Fish Market"]
+    assert _stores(hass, added.id) == [store_name]
 
 
 @pytest.mark.parametrize("removed", [False, True])
