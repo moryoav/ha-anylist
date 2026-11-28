@@ -1120,14 +1120,33 @@ async def test_create_store_rejects_a_filter_that_shows_other_items(
 
 
 @pytest.mark.parametrize("edit", ["expanded", "replaced"])
+@pytest.mark.parametrize("interruption", ["readback", "timeout", "timeout_offline"])
 async def test_retry_distinguishes_filter_edits_from_a_failed_readback(
-    hass: HomeAssistant, action_client: ItemActionsClient, edit: str
+    hass: HomeAssistant, action_client: ItemActionsClient, edit: str, interruption: str
 ) -> None:
     """Keep a failed readback unconfirmed until the filter is edited or replaced."""
     action_client.filter_includes_unassigned = True
-    with pytest.raises(HomeAssistantError) as exc:
+    action_client.fail_store_response = interruption != "readback"
+    create_store = action_client.create_store
+
+    def create_then_interrupt_reads(*args: Any) -> bool:
+        """Make the immediate read unavailable for one timeout scenario."""
+        try:
+            return create_store(*args)
+        finally:
+            if interruption == "timeout_offline":
+                action_client.fail_reads = True
+
+    with (
+        patch.object(action_client, "create_store", side_effect=create_then_interrupt_reads),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
         await _call(hass, "create_store", name="Bakery")
-    assert exc.value.translation_key == "store_creation_unconfirmed"
+    assert exc.value.translation_key == (
+        "store_creation_unconfirmed" if interruption == "readback" else "todo_mutation_failed"
+    )
+    action_client.fail_reads = False
+    action_client.fail_store_response = False
     shopping_list = action_client.lists[0]
     [(filter_id, failed_filter)] = shopping_list.store_filters.items()
     await _reload_client(hass, action_client)

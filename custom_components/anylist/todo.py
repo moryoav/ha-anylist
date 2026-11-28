@@ -32,9 +32,11 @@ from .client import (
     AnyListItemNameChangedError,
     AnyListStoreExistsError,
     AnyListStoreSelectionChangedError,
+    AnyListTimeoutError,
     ListCategory,
     ListItem,
     ListStoreFilter,
+    ShoppingList,
     SORT_ORDER_ALPHABETICAL,
     SORT_ORDER_MANUAL,
     _generate_id,
@@ -573,7 +575,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     translation_domain=DOMAIN, translation_key="store_already_exists"
                 )
             if stores.get(store_id) == saved_name:
-                if self._has_confirmed_store_filter(filters, store_id, pending):
+                if await self._async_has_confirmed_store_filter(
+                    shopping_list, store_id, pending, creation_key
+                ):
                     await sync_store.async_finish_pending_creation(
                         creation_key,
                         observed_ids=(store_id, filter_id) if filter_id in filters else (store_id,),
@@ -596,39 +600,32 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             await sync_store.async_set_pending_creation(
                 creation_key, values, observed_ids=observed_now,
             )
-            wrote = await self._async_call_client(
-                "create store",
-                self._client.create_store,
-                self._list_id,
-                saved_name,
-                (store_id, filter_id),
-                observed_now,
-            )
+            try:
+                wrote = await self._async_call_client(
+                    "create store",
+                    self._client.create_store,
+                    self._list_id,
+                    saved_name,
+                    (store_id, filter_id),
+                    observed_now,
+                )
+            except HomeAssistantError as err:
+                if isinstance(err.__cause__, AnyListTimeoutError):
+                    with suppress(HomeAssistantError):
+                        await self._async_refresh_list()
+                        await self._async_record_store_readback(creation_key, values, self.shopping_list)
+                raise
             await self._async_refresh_list()
             shopping_list = self.shopping_list
             store_saved = shopping_list.stores.get(store_id) == saved_name
             saved_filter = shopping_list.store_filters.get(filter_id)
             filter_saved = saved_filter == ListStoreFilter([store_id])
             if not wrote and store_saved:
-                filter_saved = self._has_confirmed_store_filter(
-                    shopping_list.store_filters, store_id, pending
+                filter_saved = await self._async_has_confirmed_store_filter(
+                    shopping_list, store_id, pending, creation_key
                 )
             if not (store_saved and filter_saved):
-                await sync_store.async_set_pending_creation(
-                    creation_key,
-                    values,
-                    observed_ids=tuple(
-                        identifier for identifier, present in (
-                            (store_id, store_id in shopping_list.stores),
-                            (filter_id, saved_filter is not None),
-                        )
-                        if present
-                    ),
-                    unconfirmed_filter_key=(
-                        self._store_filter_key(saved_filter)
-                        if saved_filter is not None and not filter_saved else None
-                    ),
-                )
+                await self._async_record_store_readback(creation_key, values, shopping_list)
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
                     translation_key="store_creation_unconfirmed",
@@ -639,23 +636,52 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             )
             return {"id": store_id, "name": saved_name}
 
-    def _has_confirmed_store_filter(
-        self, filters: dict[str, ListStoreFilter], store_id: str, pending: PendingCreation | None
+    async def _async_record_store_readback(
+        self, creation_key: str, values: list[str], shopping_list: ShoppingList
+    ) -> None:
+        """Save visible IDs and the filter shape observed before confirmation."""
+        _, store_id, filter_id = values
+        saved_filter = shopping_list.store_filters.get(filter_id)
+        sync_store = self._config_entry.runtime_data.sync_store
+        await sync_store.async_set_pending_creation(
+            creation_key,
+            values,
+            observed_ids=tuple(
+                identifier for identifier, records in (
+                    (store_id, shopping_list.stores), (filter_id, shopping_list.store_filters)
+                )
+                if identifier in records
+            ),
+            unconfirmed_filter_key=(
+                self._store_filter_key(saved_filter) if saved_filter is not None else None
+            ),
+        )
+
+    async def _async_has_confirmed_store_filter(
+        self, shopping_list: ShoppingList, store_id: str, pending: PendingCreation | None,
+        creation_key: str,
     ) -> bool:
-        """Accept effective filters except an unchanged filter that failed readback."""
+        """Accept the requested filter, a replacement, or a verified edit."""
         matching = [
-            (identifier, store_filter) for identifier, store_filter in filters.items()
+            (identifier, store_filter)
+            for identifier, store_filter in shopping_list.store_filters.items()
             if store_id in store_filter.store_ids and not store_filter.shows_all_items
         ]
-        if matching and pending is not None and (key := pending.get("unconfirmed_filter_key")):
-            if not any(
-                identifier != pending["values"][2] or self._store_filter_key(store_filter) != key
-                for identifier, store_filter in matching
-            ):
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN, translation_key="store_creation_unconfirmed"
-                )
-        return bool(matching)
+        if not matching or pending is None:
+            return bool(matching)
+        key = pending.get("unconfirmed_filter_key")
+        if any(
+            identifier != pending["values"][2]
+            or store_filter == ListStoreFilter([store_id])
+            or (key is not None and self._store_filter_key(store_filter) != key)
+            for identifier, store_filter in matching
+        ):
+            return True
+        if key is None:
+            await self._async_record_store_readback(creation_key, pending["values"], shopping_list)
+        raise HomeAssistantError(
+            translation_domain=DOMAIN, translation_key="store_creation_unconfirmed"
+        )
 
     def _store_filter_key(self, store_filter: ListStoreFilter) -> str:
         """Identify a filter's membership settings to distinguish later edits."""

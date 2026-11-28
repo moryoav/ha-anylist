@@ -11,6 +11,7 @@
 - Check the item name on the final client read before retry repairs or reopening.
 - Preserve valid filter edits on `create_store` retries and keep failed
   filter readbacks unconfirmed until the filter changes.
+- Keep broader reserved filters unconfirmed on the first read after a timeout.
 - Refresh the store and filter catalog after loading a pending creation.
 - Expire saved retries for item and store creation after 24 hours.
 - Use fresh IDs when retrying creation after a saved item, store, or filter was

@@ -222,6 +222,8 @@ the target entity ID.
 If the action times out or AnyList saves the store without its filter, run the
 action again with the same name within 24 hours. The retry works across Home
 Assistant reloads, ignores capitalization, and completes the missing records.
+It confirms the generated filter, an effective replacement filter, or a filter
+whose settings changed after Home Assistant observed it.
 
 In Home Assistant, find the list's store names in the `available_stores`
 attribute of its to-do entity under **Developer tools → States**. Items in
