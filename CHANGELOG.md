@@ -28,6 +28,7 @@
 - Apply the requested category to a retried item if its assignment differs.
 - Confirm explicit categories before completing store-aware additions.
 - Retain the checked item's retry ID if its changes cannot be confirmed.
+- Verify saved store memberships and category on the client read before reopening.
 - Reject stale store selections if a name changes during action preparation.
 - Validate store names against the client snapshot used for item updates.
 - Validate store names on the client snapshot before creating items.

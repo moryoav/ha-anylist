@@ -95,6 +95,15 @@ class AnyListItemNameChangedError(AnyListError):
     """Raised when an item no longer matches its pending add's name."""
 
 
+class AnyListItemConfirmationError(AnyListError):
+    """Raised when a guarded item does not have the expected assignments."""
+
+    def __init__(self, reason: str) -> None:
+        """Keep the action's translation key with the client error."""
+        super().__init__(reason)
+        self.reason = reason
+
+
 class AnyListCollectionError(AnyListError):
     """A collection selection or membership update could not be confirmed."""
 
@@ -2291,11 +2300,37 @@ class AnyListClient:
 
     @_serialized
     def uncheck_item(
-        self, list_id: str, item_id: str, expected_item_name: str | None = None
+        self,
+        list_id: str,
+        item_id: str,
+        expected_item_name: str | None = None,
+        store_ids: Sequence[str] | None = None,
+        store_names: Sequence[str] | None = None,
+        expected_category: ListCategory | None = None,
     ) -> None:
-        """Uncheck a list item, optionally guarding an interrupted add's name."""
-        if expected_item_name is not None:
-            self._find_raw_list_item(list_id, item_id, expected_item_name=expected_item_name)
+        """Uncheck a list item after verifying any requested retry details."""
+        if any(
+            value is not None
+            for value in (expected_item_name, store_ids, store_names, expected_category)
+        ):
+            item = _parse_fields(
+                self._find_raw_list_item(
+                    list_id, item_id, store_ids, store_names, expected_item_name
+                )
+            )
+            if store_ids is not None and set(_string_values(item, 16)) != set(store_ids):
+                raise AnyListItemConfirmationError("item_stores_unconfirmed")
+            if expected_category is not None and not (
+                expected_category.list_id == list_id
+                and any(
+                    assignment.category_group_id == expected_category.category_group_id
+                    and assignment.category_id == expected_category.id
+                    for raw in _all_values(item, 20)
+                    if isinstance(raw, bytes)
+                    and (assignment := _parse_item_category_assignment(raw)) is not None
+                )
+            ):
+                raise AnyListItemConfirmationError("item_category_unconfirmed")
         self._set_item_checked(list_id, item_id, False)
 
     def delete_item(self, list_id: str, item_id: str) -> None:

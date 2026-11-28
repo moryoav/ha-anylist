@@ -95,7 +95,9 @@ class ItemActionsClient(FakeAnyListClient):
             self.fail_reads = True
 
     def uncheck_item(
-        self, list_id: str, item_id: str, expected_item_name: str | None = None
+        self, list_id: str, item_id: str, expected_item_name: str | None = None,
+        store_ids: list[str] | None = None, store_names: list[str] | None = None,
+        expected_category: wire.ListCategory | None = None,
     ) -> None:
         """Uncheck the server item without modifying older snapshots."""
         super().uncheck_item(list_id, item_id)
@@ -707,9 +709,9 @@ async def test_retry_rejects_rename_seen_at_the_write_boundary(
     if phase == "uncheck_readback":
         uncheck = action_client.uncheck_item
 
-        def uncheck_then_rename(list_id: str, item_id: str, expected_item_name: str) -> None:
+        def uncheck_then_rename(list_id: str, item_id: str, *preconditions: Any) -> None:
             """Publish a rename after the uncheck is sent."""
-            uncheck(list_id, item_id, expected_item_name)
+            uncheck(list_id, item_id, *preconditions)
             item.name = "Chicken"
 
         with patch.object(action_client, "uncheck_item", side_effect=uncheck_then_rename):
@@ -830,9 +832,9 @@ async def test_retry_when_reused_item_was_unchecked_before_timeout(
     """Retry the original uncheck or reuse a current match if it was removed."""
     original_uncheck = action_client.uncheck_item
 
-    def uncheck_then_timeout(list_id: str, item_id: str, expected_item_name: str | None = None) -> None:
+    def uncheck_then_timeout(list_id: str, item_id: str, *preconditions: Any) -> None:
         """Apply the uncheck, then simulate an interrupted response."""
-        original_uncheck(list_id, item_id, expected_item_name)
+        original_uncheck(list_id, item_id, *preconditions)
         raise TimeoutError("Item unchecked before the request timed out")
 
     with (
@@ -1296,6 +1298,48 @@ async def test_unconfirmed_reused_item_stays_checked_for_retry(
     await _call(hass, "add_item", name="Milk", stores=["Fish Market"])
     assert action_client.lists[0].items == [item]
     assert (item.id, item.is_checked, item.store_ids) == ("item-1", False, ["market"])
+
+
+async def test_checked_reuse_confirms_membership_on_the_client_read_before_uncheck(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Keep the item checked when its membership disappears just before reopening."""
+    shopping_list = action_client.lists[0]
+    [item] = shopping_list.items
+    client = wire.AnyListClient(
+        access_token="access", refresh_token="refresh", user_id="user-1",
+        is_premium_user=True, client_identifier="client-1",
+    )
+
+    def read_lists(resource: str, *, force_refresh: bool = False) -> bytes:
+        """Return the item's current membership after a concurrent removal."""
+        assert resource == "lists" and force_refresh
+        assert item.store_ids == ["market"]
+        item.store_ids = []
+        raw_item = wire._field_string(1, item.id) + wire._field_string(4, item.name)
+        list_id = wire._field_string(1, shopping_list.id)
+        metadata = list_id + wire._field_message(
+            9, wire._field_string(1, "market") + wire._field_string(4, "Fish Market")
+        )
+        return wire._field_message(1, list_id + wire._field_message(4, raw_item)) + (
+            wire._field_message(6, metadata)
+        )
+
+    request = {"name": "Milk", "stores": ["Fish Market"]}
+    with (
+        patch.object(client, "_read_resource", side_effect=read_lists),
+        patch.object(client, "post") as post,
+        patch.object(action_client, "uncheck_item", side_effect=client.uncheck_item),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "item_stores_unconfirmed"
+    assert item.is_checked
+    post.assert_not_called()
+
+    await _call(hass, "add_item", **request)
+    assert shopping_list.items == [item]
+    assert not item.is_checked and item.store_ids == ["market"]
 
 
 async def test_updates_read_fresh_cloud_values(

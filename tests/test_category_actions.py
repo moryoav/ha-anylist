@@ -135,7 +135,10 @@ class CategoryClient(FakeAnyListClient):
         if store_ids is not None:
             item.store_ids = list(store_ids)
 
-    def uncheck_item(self, list_id, item_id, expected_item_name=None):
+    def uncheck_item(
+        self, list_id, item_id, expected_item_name=None, store_ids=None, store_names=None,
+        expected_category=None,
+    ):
         """Reuse a checked item without replacing its category assignments."""
         super().uncheck_item(list_id, item_id)
         next(

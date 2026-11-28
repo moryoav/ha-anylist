@@ -390,6 +390,110 @@ def test_update_item_checks_store_names_against_its_fresh_snapshot(
     assert reads == [("lists", True)]
 
 
+def _capture_uncheck(
+    client: api.AnyListClient, item: bytes, metadata: bytes = b""
+) -> tuple[list[tuple[str, bool]], list[tuple[str, bytes]]]:
+    """Capture the fresh item and uncheck request under the account lock."""
+    reads = []
+    posts = []
+    lists = api._field_message(
+        1, api._field_string(1, "list-1") + api._field_message(4, item)
+    ) + metadata
+
+    def read_lists(name: str, *, force_refresh: bool = False) -> bytes:
+        """Return the item snapshot while the account lock is held."""
+        assert client._sync.gate.lock._is_owned()
+        reads.append((name, force_refresh))
+        return lists
+
+    def post(endpoint: str, payload: bytes) -> None:
+        """Record the request before releasing the mutation's lock."""
+        assert client._sync.gate.lock._is_owned()
+        posts.append((endpoint, payload))
+
+    client._read_resource = read_lists
+    client.post = post
+    return reads, posts
+
+
+@pytest.mark.parametrize(
+    ("actual", "expected", "current_name", "error"),
+    [
+        ([], ["market"], "Fish Market", api.AnyListItemConfirmationError),
+        (["market"], [], "Fish Market", api.AnyListItemConfirmationError),
+        (["market", "other"], ["market"], "Fish Market", api.AnyListItemConfirmationError),
+        (["market"], ["market"], "Old Name", api.AnyListStoreSelectionChangedError),
+        (["market"], ["market"], "Fish Market", None),
+        ([], [], "Fish Market", None),
+    ],
+)
+def test_guarded_uncheck_checks_memberships_in_its_fresh_snapshot(
+    actual, expected, current_name, error
+) -> None:
+    """Keep an item checked unless the requested store names and memberships match."""
+    client = _client()
+    item = api._pb_list_item(
+        item_id="item-1", list_id="list-1", name="Bread", user_id="user-1",
+        checked=True, store_ids=actual,
+    )
+    store = api._field_string(1, "market") + api._field_string(4, current_name)
+    metadata = api._field_message(
+        6, api._field_string(1, "list-1") + api._field_message(9, store)
+    )
+    reads, posts = _capture_uncheck(client, item, metadata)
+    kwargs = {
+        "expected_item_name": "Bread",
+        "store_ids": expected,
+        "store_names": ["Fish Market"] if expected else [],
+    }
+    if error is not None:
+        with pytest.raises(error) as exc:
+            client.uncheck_item("list-1", "item-1", **kwargs)
+        if isinstance(exc.value, api.AnyListItemConfirmationError):
+            assert exc.value.reason == "item_stores_unconfirmed"
+        assert posts == []
+    else:
+        client.uncheck_item("list-1", "item-1", **kwargs)
+        [(endpoint, _)] = posts
+        assert endpoint == "data/shopping-lists/update"
+    assert reads == [("lists", True)]
+
+
+@pytest.mark.parametrize(
+    ("assignments", "accepted"),
+    [
+        ([("other", "dairy"), ("main", "dairy")], True),
+        ([("other", "dairy")], False),
+        ([("main", "produce")], False),
+        ([], False),
+    ],
+)
+def test_guarded_uncheck_checks_exact_category_in_its_fresh_snapshot(
+    assignments, accepted
+) -> None:
+    """Require the expected category identity in its own category set."""
+    client = _client()
+    item = api._pb_list_item(
+        item_id="item-1", list_id="list-1", name="Bread", user_id="user-1", checked=True,
+        category_assignments=[
+            api.ItemCategoryAssignment(f"assignment-{index}", group, identifier)
+            for index, (group, identifier) in enumerate(assignments)
+        ],
+    )
+    reads, posts = _capture_uncheck(client, item)
+    expected = api.ListCategory("dairy", "list-1", "main", "Dairy", "dairy")
+    if accepted:
+        client.uncheck_item("list-1", "item-1", expected_category=expected)
+        [(endpoint, _)] = posts
+        assert endpoint == "data/shopping-lists/update"
+    else:
+        with pytest.raises(api.AnyListItemConfirmationError) as exc:
+            client.uncheck_item("list-1", "item-1", expected_category=expected)
+        assert exc.value.reason == "item_category_unconfirmed"
+        assert posts == []
+    assert reads == [("lists", True)]
+
+
 @pytest.mark.parametrize("mutation", ["details", "category", "uncheck"])
 @pytest.mark.parametrize("expected_item_name", [None, "bREAD", "Milk"])
 def test_guarded_item_write_uses_its_fresh_item_name(mutation, expected_item_name) -> None:

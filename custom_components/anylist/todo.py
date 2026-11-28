@@ -29,6 +29,7 @@ from .category_catalog import (
     serialize_categories,
 )
 from .client import (
+    AnyListItemConfirmationError,
     AnyListItemNameChangedError,
     AnyListStoreExistsError,
     AnyListStoreSelectionChangedError,
@@ -400,10 +401,13 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                             )
                             await self._async_refresh_after_mutation(item_id, store_ids, stores)
                             saved = await self._async_get_retry_item(item_id, name, creation_key)
-                            self._confirm_item_category(item_id, category, category_id, category_set_id)
+                            selected = self._confirm_item_category(
+                                item_id, category, category_id, category_set_id
+                            )
                         if saved.is_checked:
                             await self._async_uncheck_reused_item(
-                                item_id, store_ids, stores, name=name, creation_key=creation_key
+                                item_id, store_ids, stores, name=name,
+                                creation_key=creation_key, expected_category=selected,
                             )
                             self._confirm_item_category(item_id, category, category_id, category_set_id)
                         await sync_store.async_finish_pending_creation(creation_key)
@@ -801,7 +805,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
     def _confirm_item_category(
         self, item_id: str | None, name: str | None, category_id: str | None,
         category_set_id: str | None,
-    ) -> None:
+    ) -> ListCategory | None:
         """Verify the saved assignment against the current explicit selector."""
         selected = self._resolve_item_category(name, category_id, category_set_id)
         if selected is not None and not any(
@@ -811,6 +815,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="item_category_unconfirmed"
             )
+        return selected
 
     async def _async_update_item_fields(
         self,
@@ -909,10 +914,13 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 )
                 await self._async_refresh_after_mutation(existing_item.uid, store_ids, store_names)
                 await self._async_get_retry_item(existing_item.uid, item.summary, creation_key)
-                self._confirm_item_category(existing_item.uid, category, category_id, category_set_id)
+                selected = self._confirm_item_category(
+                    existing_item.uid, category, category_id, category_set_id
+                )
             await self._async_uncheck_reused_item(
                 existing_item.uid, store_ids, store_names,
                 name=item.summary, creation_key=creation_key,
+                expected_category=selected,
             )
             if creation_key is not None and existing_item.uid is not None:
                 self._confirm_item_category(existing_item.uid, category, category_id, category_set_id)
@@ -1009,10 +1017,10 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
 
     async def _async_uncheck_reused_item(
         self, item_id: str | None, store_ids: list[str] | None, store_names: list[str] | None, *,
-        name: str, creation_key: str | None,
+        name: str, creation_key: str | None, expected_category: ListCategory | None,
     ) -> None:
         """Make a reused item active and confirm it for store-aware actions."""
-        retry_args = (name,) if creation_key is not None else ()
+        retry_args = (name, store_ids, store_names, expected_category) if creation_key is not None else ()
         await self._async_call_client(
             "uncheck reused todo item", self._client.uncheck_item, self._list_id, item_id,
             *retry_args, rename_retry_key=creation_key,
@@ -1181,6 +1189,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="item_retry_name_changed"
             ) from err
+        except AnyListItemConfirmationError as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key=err.reason) from err
         except Exception as err:
             _LOGGER.warning("AnyList todo mutation failed: %s: %s", action, err)
             raise HomeAssistantError(
