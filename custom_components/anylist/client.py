@@ -26,6 +26,8 @@ from urllib import request
 from urllib.parse import urlsplit
 import uuid
 
+from .category import normalize_item_name
+
 try:
     from .const import ANYLIST_LOGIN_TIMEOUT, ANYLIST_REQUEST_TIMEOUT
 except ImportError:  # pragma: no cover - allows standalone syntax tests.
@@ -79,6 +81,10 @@ class AnyListHTTPError(AnyListError):
 
 class AnyListNotFoundError(AnyListError):
     """Raised when a requested AnyList object is not found."""
+
+
+class AnyListStoreExistsError(AnyListError):
+    """Raised when a store name is taken on the target list."""
 
 
 class AnyListCollectionError(AnyListError):
@@ -1847,6 +1853,13 @@ class AnyListClient:
         saved_store = stores.get(store_id)
         if saved_store is not None and _first_string(saved_store, 4) != name:
             raise AnyListError("The previously created store has a different name")
+        normalized_name = normalize_item_name(name)
+        if any(
+            identifier != store_id
+            and normalize_item_name(_first_string(record, 4)) == normalized_name
+            for identifier, record in stores.items()
+        ):
+            raise AnyListStoreExistsError("A store with that name already exists")
 
         operations = []
         if saved_store is None:

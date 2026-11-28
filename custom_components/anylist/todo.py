@@ -28,6 +28,7 @@ from .category_catalog import (
     serialize_categories,
 )
 from .client import (
+    AnyListStoreExistsError,
     ListCategory,
     ListItem,
     ListStoreFilter,
@@ -1005,6 +1006,10 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 *args,
                 timeout=ANYLIST_REQUEST_TIMEOUT,
             )
+        except AnyListStoreExistsError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="store_already_exists"
+            ) from err
         except Exception as err:
             _LOGGER.warning("AnyList todo mutation failed: %s: %s", action, err)
             raise HomeAssistantError(

@@ -14,6 +14,7 @@
   removed, including stores renamed during creation.
 - Accept a single store name in item actions.
 - Save creation completion across restarts if removing the retry record fails.
+- Recheck store names before writing to catch duplicates added on another device.
 
 ## 0.13.0 - 2026-11-11
 

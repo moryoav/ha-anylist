@@ -16,7 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.anylist.client import ListStoreFilter
+from custom_components.anylist.client import AnyListStoreExistsError, ListStoreFilter
 from custom_components.anylist.const import CONF_MEAL_PLAN_CALENDAR, DOMAIN
 
 from .conftest import FakeAnyListClient, fake_item, fake_list
@@ -627,6 +627,18 @@ async def test_invalid_store_name_is_rejected(
         await _call(hass, "create_store", name=name)
     assert exc.value.translation_key == error
     assert not any(op == "create_store" for op, _ in action_client.calls)
+
+
+async def test_create_store_reports_duplicate_from_fresh_client_read(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Report the same validation error when the client finds a newer store."""
+    with (
+        patch.object(action_client, "create_store", side_effect=AnyListStoreExistsError),
+        pytest.raises(ServiceValidationError) as exc,
+    ):
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_already_exists"
 
 
 @pytest.mark.parametrize("timed_out", [False, True])

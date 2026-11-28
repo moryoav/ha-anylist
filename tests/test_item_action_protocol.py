@@ -165,6 +165,27 @@ def test_create_store_appends_store_and_filter_in_one_request() -> None:
     assert api._first_int(store_filter, 7) == 6
 
 
+def test_create_store_rechecks_names_before_writing() -> None:
+    """Reject a same-named store added by another device since the action's read."""
+    client = _client()
+    list_data = api._field_string(1, "list-1") + api._field_message(
+        9, api._field_string(1, "app-store") + api._field_string(4, "  FISH  Market ")
+    )
+
+    def read_lists(name: str, *, force_refresh: bool = False) -> bytes:
+        """Return the competing store on the write path's fresh read."""
+        assert name == "lists" and force_refresh
+        return api._field_message(6, list_data)
+
+    client._read_resource = read_lists
+    posts = []
+    client.post = lambda endpoint, payload: posts.append((endpoint, payload))
+
+    with pytest.raises(api.AnyListError, match="already exists"):
+        client.create_store("list-1", "Fish Market", api.new_store_ids())
+    assert posts == []
+
+
 @pytest.mark.parametrize("filter_exists", [False, True])
 def test_store_creation_retry_only_sends_the_missing_filter(filter_exists: bool) -> None:
     """Use the original IDs and avoid writes when both records already exist."""
