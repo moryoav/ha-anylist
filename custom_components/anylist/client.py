@@ -145,8 +145,17 @@ class ListItem:
 
 
 @dataclass(slots=True)
+class ListStoreFilter:
+    """The store memberships and visibility settings of an AnyList filter."""
+
+    store_ids: list[str]
+    includes_unassigned_items: bool = False
+    shows_all_items: bool = False
+
+
+@dataclass(slots=True)
 class ShoppingList:
-    """A shopping list with its store names indexed by AnyList ID."""
+    """A shopping list with its store names and filters indexed by AnyList ID."""
 
     id: str
     name: str
@@ -160,7 +169,7 @@ class ShoppingList:
     new_item_position: str = NEW_ITEM_POSITION_BOTTOM
     category_sets: list[CategorySet] = field(default_factory=list)
     stores: dict[str, str] = field(default_factory=dict)
-    store_filters: dict[str, list[str]] = field(default_factory=dict)
+    store_filters: dict[str, ListStoreFilter] = field(default_factory=dict)
 
 
 def inserts_new_items_at_top(shopping_list: Any) -> bool:
@@ -791,7 +800,11 @@ def _parse_shopping_lists_response(data: bytes) -> list[ShoppingList]:
             if (name := _first_string(record, 4))
         }
         shopping_list.store_filters = {
-            filter_id: _string_values(record, 5)
+            filter_id: ListStoreFilter(
+                store_ids=_string_values(record, 5),
+                includes_unassigned_items=_first_bool(record, 6),
+                shows_all_items=_first_bool(record, 9),
+            )
             for filter_id, record in _list_store_records(list_data, 11, list_id).items()
         }
 

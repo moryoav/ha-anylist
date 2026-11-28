@@ -509,7 +509,11 @@ def test_store_catalog_and_membership_survive_restore_and_delta(monkeypatch):
         9, market + wire._field_string(4, "Market")
     )
     market_filter = wire._field_message(
-        11, wire._field_string(1, "market-items") + wire._field_string(5, "market")
+        11,
+        wire._field_string(1, "market-items")
+        + wire._field_string(5, "market")
+        + wire._field_bool(6, True)
+        + wire._field_bool(9, True),
     )
     initial = wire._field_message(1, raw_list(items=[item])) + wire._field_message(
         6, metadata(full=True, extra=original_stores + market_filter)
@@ -528,7 +532,11 @@ def test_store_catalog_and_membership_survive_restore_and_delta(monkeypatch):
     [before] = client.get_lists()
     assert before.stores == {"costco": "Costco", "market": "Market"}
     assert before.items[0].store_ids == ["market"]
-    assert before.store_filters == {"market-items": ["market"]}
+    assert before.store_filters == {
+        "market-items": wire.ListStoreFilter(
+            ["market"], includes_unassigned_items=True, shows_all_items=True
+        )
+    }
 
     restored = real_client()
     restored.configure_sync(client.export_sync_state(), lambda *_: None, sync.SyncGate())

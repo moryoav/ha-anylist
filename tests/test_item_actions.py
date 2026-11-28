@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.anylist.client import ListStoreFilter
 from custom_components.anylist.const import CONF_MEAL_PLAN_CALENDAR, DOMAIN
 
 from .conftest import FakeAnyListClient, fake_item, fake_list
@@ -30,6 +31,8 @@ class ItemActionsClient(FakeAnyListClient):
     fail_after_write = False
     ignore_store_write = False
     ignore_new_filter = False
+    filter_includes_unassigned = False
+    filter_shows_all = False
 
     def get_lists(self) -> list[Any]:
         """Fetch fresh objects without sharing mutable coordinator data."""
@@ -43,7 +46,11 @@ class ItemActionsClient(FakeAnyListClient):
         shopping_list = next(value for value in self.lists if value.id == list_id)
         shopping_list.stores["created-store"] = name
         if not self.ignore_new_filter:
-            shopping_list.store_filters["created-filter"] = ["created-store"]
+            shopping_list.store_filters["created-filter"] = ListStoreFilter(
+                ["created-store"],
+                includes_unassigned_items=self.filter_includes_unassigned,
+                shows_all_items=self.filter_shows_all,
+            )
         return "created-store", "created-filter"
 
     def update_item_details(
@@ -254,7 +261,9 @@ async def test_create_store_and_assign_an_item(
     )
     assert response[ENTITY] == {"id": "created-store", "name": "Bakery"}
     assert other_list.stores == {"other": "Bakery"}
-    assert action_client.lists[0].store_filters == {"created-filter": ["created-store"]}
+    assert action_client.lists[0].store_filters == {
+        "created-filter": ListStoreFilter(["created-store"])
+    }
     assert hass.states.get(ENTITY).attributes["available_stores"] == [
         "Bakery", "Costco", "Fish Market"
     ]
@@ -285,6 +294,17 @@ async def test_create_store_confirms_the_filter(
         await _call(hass, "create_store", name="Bakery")
     assert exc.value.translation_key == "store_creation_unconfirmed"
     assert action_client.lists[0].stores["created-store"] == "Bakery"
+
+
+@pytest.mark.parametrize("flag", ["filter_includes_unassigned", "filter_shows_all"])
+async def test_create_store_rejects_a_filter_that_shows_other_items(
+    hass: HomeAssistant, action_client: ItemActionsClient, flag: str
+) -> None:
+    """Require the saved filter to show only items assigned to the new store."""
+    setattr(action_client, flag, True)
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_creation_unconfirmed"
 
 
 async def test_replace_and_clear_stores(

@@ -30,6 +30,7 @@ from .category_catalog import (
 from .client import (
     ListCategory,
     ListItem,
+    ListStoreFilter,
     SORT_ORDER_ALPHABETICAL,
     SORT_ORDER_MANUAL,
     async_call_with_timeout,
@@ -460,7 +461,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             shopping_list = self.shopping_list
             if (
                 shopping_list.stores.get(store_id) != name
-                or shopping_list.store_filters.get(filter_id) != [store_id]
+                or shopping_list.store_filters.get(filter_id) != ListStoreFilter([store_id])
             ):
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
