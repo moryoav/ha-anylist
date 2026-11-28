@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.anylist import client as wire
 from custom_components.anylist.client import AnyListStoreExistsError, ListStoreFilter
 from custom_components.anylist.const import CONF_MEAL_PLAN_CALENDAR, DOMAIN
 
@@ -64,6 +65,7 @@ class ItemActionsClient(FakeAnyListClient):
         details: str | None = None,
         original_details: str | None = None,
         store_ids: list[str] | None = None,
+        store_names: list[str] | None = None,
     ) -> None:
         """Apply supplied fields only, retaining everything else on the item."""
         self.calls.append(
@@ -995,6 +997,33 @@ async def test_retry_distinguishes_filter_edits_from_a_failed_readback(
     await _call(hass, "create_store", name="Bakery")
     assert shopping_list.store_filters == {filter_id: edited_filter}
     assert [op for op, _ in action_client.calls].count("create_store") == 1
+
+
+async def test_update_item_checks_store_mapping_at_client_read(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Reject the service call before sending any fields for a remapped store name."""
+    client = wire.AnyListClient(
+        access_token="access", refresh_token="refresh", user_id="user-1",
+        is_premium_user=True, client_identifier="client-1",
+    )
+    item = wire._field_string(1, "item-1") + wire._field_string(16, "costco")
+    list_id = wire._field_string(1, "list-1")
+    metadata = list_id + b"".join(
+        wire._field_message(9, wire._field_string(1, key) + wire._field_string(4, name))
+        for key, name in (("market", "Seafood"), ("replacement", "Fish Market"))
+    )
+    fresh = wire._field_message(1, list_id + wire._field_message(4, item))
+    fresh += wire._field_message(6, metadata)
+    with (
+        patch.object(client, "_read_resource", return_value=fresh),
+        patch.object(client, "post") as post,
+        patch.object(action_client, "update_item_details", side_effect=client.update_item_details),
+        pytest.raises(ServiceValidationError) as exc,
+    ):
+        await _call(hass, "update_item", item="item-1", quantity="7", stores="Fish Market")
+    assert exc.value.translation_key == "store_selection_changed"
+    post.assert_not_called()
 
 
 async def test_replace_and_clear_stores(

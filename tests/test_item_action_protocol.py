@@ -249,3 +249,66 @@ def test_update_item_sends_only_changed_store_ids(requested, expected) -> None:
         assert api._first_string(operation, 3) == "item-1"
         assert api._first_string(operation, 4) == store_id
         assert 6 not in operation
+
+
+@pytest.mark.parametrize("category_update", [False, True])
+@pytest.mark.parametrize(
+    ("store_names", "store_ids", "catalog", "accepted"),
+    [
+        (["Market", "Market"], ["market"], [("market", "Market")], True),
+        ([], [], [("market", "Old Name")], True),
+        (["Market"], ["market"], [("market", "Old Name"), ("new", "Market")], False),
+        (["Market"], ["market"], [("market", "Market"), ("duplicate", "Market")], False),
+        (["Market"], ["market"], [], False),
+    ],
+)
+def test_update_item_checks_store_names_against_its_fresh_snapshot(
+    category_update, store_names, store_ids, catalog, accepted
+) -> None:
+    """Use the current list's names and IDs before sending any item fields."""
+    client = _client()
+    raw_item = api._field_string(1, "item-1") + api._field_string(16, "old-store")
+    lists = api._field_message(
+        1, api._field_string(1, "list-1") + api._field_message(4, raw_item)
+    )
+    for list_id, named_stores in (("other-list", [("other", "Market")]), ("list-1", catalog)):
+        metadata = api._field_string(1, list_id) + b"".join(
+            api._field_message(
+                9, api._field_string(1, identifier) + api._field_string(4, name)
+            )
+            for identifier, name in named_stores
+        )
+        lists += api._field_message(6, metadata)
+    reads = []
+
+    def read_lists(name: str, *, force_refresh: bool = False) -> bytes:
+        """Return the same fresh snapshot for item and store checks."""
+        reads.append((name, force_refresh))
+        return lists
+
+    client._read_resource = read_lists
+    posts = []
+    client.post = lambda endpoint, payload: posts.append((endpoint, payload))
+    if category_update:
+        update = client.update_item_category
+        args = ("list-1", "item-1", api.ListCategory("dairy", "list-1", "group", "Dairy", "dairy"))
+    else:
+        update = client.update_item_details
+        args = ("list-1", "item-1")
+
+    if accepted:
+        update(*args, quantity="4", store_ids=store_ids, store_names=store_names)
+        [(endpoint, payload)] = posts
+        assert endpoint == "data/shopping-lists/update"
+        memberships = []
+        for raw in api._all_values(api._parse_fields(payload), 1):
+            operation = api._parse_fields(raw)
+            metadata = api._parse_fields(api._first_value(operation, 1))
+            if api._first_string(metadata, 2) == "add-list-item-store-id":
+                memberships.append(api._first_string(operation, 4))
+        assert memberships == store_ids
+    else:
+        with pytest.raises(api.AnyListStoreSelectionChangedError):
+            update(*args, quantity="4", store_ids=store_ids, store_names=store_names)
+        assert posts == []
+    assert reads == [("lists", True)]

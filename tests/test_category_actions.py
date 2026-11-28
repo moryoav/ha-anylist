@@ -89,6 +89,7 @@ class CategoryClient(FakeAnyListClient):
         details=None,
         original_details=None,
         store_ids=None,
+        store_names=None,
     ):
         """Change one assignment without touching metadata in the fake server."""
         self.calls.append(
@@ -121,7 +122,7 @@ class CategoryClient(FakeAnyListClient):
 
     def update_item_details(
         self, list_id, item_id, quantity=None, details=None, original_details=None,
-        store_ids=None,
+        store_ids=None, store_names=None,
     ):
         """Model independent notes and quantity edits for concurrent calls."""
         self.calls.append(("update_item_details", (list_id, item_id)))

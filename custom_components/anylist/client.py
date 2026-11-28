@@ -87,6 +87,10 @@ class AnyListStoreExistsError(AnyListError):
     """Raised when a store name is taken on the target list."""
 
 
+class AnyListStoreSelectionChangedError(AnyListError):
+    """Raised when submitted store names no longer identify the expected stores."""
+
+
 class AnyListCollectionError(AnyListError):
     """A collection selection or membership update could not be confirmed."""
 
@@ -711,6 +715,17 @@ def _list_store_records(
     return records
 
 
+def _list_store_names(
+    fields: dict[int, list[tuple[int, Any]]], list_id: str
+) -> dict[str, str]:
+    """Read the named stores in one shopping list's metadata."""
+    return {
+        store_id: name
+        for store_id, record in _list_store_records(fields, 9, list_id).items()
+        if (name := _first_string(record, 4))
+    }
+
+
 def _parse_shopping_list(data: bytes) -> ShoppingList | None:
     """Parse a PBShoppingList."""
     fields = _parse_fields(data)
@@ -805,11 +820,7 @@ def _parse_shopping_lists_response(data: bytes) -> list[ShoppingList]:
         shopping_list.categories = categories
         shopping_list.category_assignments = assignments
         shopping_list.category_sets = category_sets
-        shopping_list.stores = {
-            store_id: name
-            for store_id, record in _list_store_records(list_data, 9, list_id).items()
-            if (name := _first_string(record, 4))
-        }
+        shopping_list.stores = _list_store_names(list_data, list_id)
         shopping_list.store_filters = {
             filter_id: ListStoreFilter(
                 store_ids=_string_values(record, 5),
@@ -1914,17 +1925,21 @@ class AnyListClient:
         details: str | None = None,
         original_details: str | None = None,
         store_ids: Sequence[str] | None = None,
+        store_names: Sequence[str] | None = None,
     ) -> None:
         """Change supplied quantity, notes, or store membership in one request.
 
         Empty strings clear quantity or notes. An empty sequence clears stores.
+        When supplied, store names must still identify the requested store IDs.
         Use the web app's field-specific operations to preserve other item data.
         """
         operations = self._item_detail_operations(
             list_id, item_id, quantity, details, original_details
         )
         if store_ids is not None:
-            item = _parse_fields(self._find_raw_list_item(list_id, item_id))
+            item = _parse_fields(
+                self._find_raw_list_item(list_id, item_id, store_ids, store_names)
+            )
             operations.extend(
                 self._item_store_operations(list_id, item_id, item, store_ids)
             )
@@ -2002,16 +2017,20 @@ class AnyListClient:
         details: str | None = None,
         original_details: str | None = None,
         store_ids: Sequence[str] | None = None,
+        store_names: Sequence[str] | None = None,
     ) -> None:
         """Change one category assignment and any other supplied item fields.
 
         The web client sends a complete, freshly read ListItem to its dedicated
         update-list-item-category-assignment handler. Retain all unknown fields
         and all other sets' assignments instead of rebuilding a partial item.
+        When supplied, store names must still identify the requested store IDs.
         """
         if category.list_id != list_id:
             raise AnyListError("The selected category belongs to another list")
-        item = _parse_fields(self._find_raw_list_item(list_id, item_id))
+        item = _parse_fields(
+            self._find_raw_list_item(list_id, item_id, store_ids, store_names)
+        )
         assignment = _pb_list_item_category_assignment(_assignment_for_category(category))
         assert assignment is not None
         assignments = []
@@ -2051,11 +2070,34 @@ class AnyListClient:
             )
         self.post("data/shopping-lists/update", _pb_list_operation_list(operations))
 
-    def _find_raw_list_item(self, list_id: str, item_id: str) -> bytes:
-        """Read the authoritative item protobuf before preserving its metadata."""
+    def _find_raw_list_item(
+        self,
+        list_id: str,
+        item_id: str,
+        store_ids: Sequence[str] | None = None,
+        store_names: Sequence[str] | None = None,
+    ) -> bytes:
+        """Read the item protobuf and check any store selection in the same snapshot."""
         response = self._read_resource("lists", force_refresh=True)
         if response:
             fields = _parse_fields(response)
+            if store_names is not None:
+                stores = {}
+                for raw in _all_values(fields, 6):
+                    if not isinstance(raw, bytes):
+                        continue
+                    metadata = _parse_fields(raw)
+                    if _first_string(metadata, 1) == list_id:
+                        stores = _list_store_names(metadata, list_id)
+                        break
+                matches = [
+                    [identifier for identifier, name in stores.items() if name == requested]
+                    for requested in dict.fromkeys(store_names)
+                ]
+                if matches != [[identifier] for identifier in store_ids or ()]:
+                    raise AnyListStoreSelectionChangedError(
+                        "The selected stores changed before updating the item"
+                    )
             for raw_list in _all_values(fields, 1) + _all_values(fields, 2):
                 if not isinstance(raw_list, bytes):
                     continue

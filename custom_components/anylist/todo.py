@@ -30,6 +30,7 @@ from .category_catalog import (
 )
 from .client import (
     AnyListStoreExistsError,
+    AnyListStoreSelectionChangedError,
     ListCategory,
     ListItem,
     ListStoreFilter,
@@ -402,7 +403,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                         )
                         if category_change is not None or set(saved.store_ids) != set(store_ids):
                             await self._async_update_item_fields(
-                                saved, None, None, category_change, store_ids
+                                saved, None, None, category_change, store_ids, stores
                             )
                             await self._async_refresh_after_mutation(item_id, store_ids)
                             saved = next(item for item in self.shopping_list.items if item.id == item_id)
@@ -699,7 +700,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             store_ids = self._resolve_store_ids(stores)
             selected = self._resolve_item_category(category, category_id, category_set_id)
             await self._async_update_item_fields(
-                current, quantity, notes, selected, store_ids
+                current, quantity, notes, selected, store_ids, stores
             )
             await self._async_refresh_after_mutation(current.id, store_ids)
 
@@ -772,6 +773,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         notes: str | None,
         category: ListCategory | None,
         store_ids: list[str] | None,
+        store_names: list[str] | None,
     ) -> None:
         """Apply supplied details and stores, optionally with a category change."""
         if category is not None:
@@ -785,6 +787,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 notes,
                 current.details,
                 store_ids,
+                store_names,
             )
             return
         await self._async_call_client(
@@ -796,6 +799,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             notes,
             current.details,
             store_ids,
+            store_names,
         )
 
     async def _async_create_item(
@@ -834,7 +838,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     if candidate.id == existing_item.uid
                 )
                 await self._async_update_item_fields(
-                    current, quantity, item.description, selected, store_ids
+                    current, quantity, item.description, selected, store_ids, store_names
                 )
                 if store_ids is not None:
                     # Keep the checked item available for retry until stores are saved.
@@ -1089,6 +1093,10 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         except AnyListStoreExistsError as err:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="store_already_exists"
+            ) from err
+        except AnyListStoreSelectionChangedError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="store_selection_changed"
             ) from err
         except Exception as err:
             _LOGGER.warning("AnyList todo mutation failed: %s: %s", action, err)
