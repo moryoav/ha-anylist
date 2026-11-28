@@ -436,6 +436,38 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 )
             return match
 
+    async def async_create_store(self, name: str) -> dict[str, str]:
+        """Create a list-local store and confirm its filter before returning."""
+        name = name.strip()
+        if not name:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="empty_store_name"
+            )
+        normalized = normalize_item_name(name)
+        async with self._item_action_lock:
+            await self._async_refresh_list()
+            if any(
+                normalize_item_name(existing) == normalized
+                for existing in self.shopping_list.stores.values()
+            ):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="store_already_exists"
+                )
+            store_id, filter_id = await self._async_call_client(
+                "create store", self._client.create_store, self._list_id, name
+            )
+            await self._async_refresh_list()
+            shopping_list = self.shopping_list
+            if (
+                shopping_list.stores.get(store_id) != name
+                or shopping_list.store_filters.get(filter_id) != [store_id]
+            ):
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="store_creation_unconfirmed",
+                )
+            return {"id": store_id, "name": name}
+
     async def async_update_item(
         self,
         item: str,

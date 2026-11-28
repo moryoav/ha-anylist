@@ -82,6 +82,7 @@ from .const import (
     SERVICE_ADD_RECIPE_TO_LIST,
     SERVICE_CREATE_RECIPE,
     SERVICE_CREATE_CATEGORY,
+    SERVICE_CREATE_STORE,
     SERVICE_DELETE_RECIPE,
     SERVICE_GET_CATEGORIES,
     SERVICE_GET_COLLECTIONS,
@@ -1171,6 +1172,15 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             vol.Optional(ATTR_CATEGORY_SET_ID): cv.string,
         },
         func="async_create_category",
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        SERVICE_CREATE_STORE,
+        entity_domain=Platform.TODO,
+        schema={vol.Required(ATTR_NAME): cv.string},
+        func="async_create_store",
         supports_response=SupportsResponse.OPTIONAL,
     )
     return True

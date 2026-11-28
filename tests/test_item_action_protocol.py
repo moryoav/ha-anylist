@@ -114,6 +114,50 @@ def test_add_item_sends_store_ids_on_the_new_item() -> None:
     assert new_item.store_ids == parsed.store_ids
 
 
+def test_create_store_appends_store_and_filter_in_one_request() -> None:
+    """Encode the app's v2 operations and keep the two sort orders independent."""
+    client = _client()
+    list_data = (
+        api._field_string(1, "list-1")
+        + api._field_message(
+            9, api._field_string(1, "old-store") + api._field_int32(5, 3)
+        )
+        + api._field_message(
+            11, api._field_string(1, "old-filter") + api._field_int32(7, 5)
+        )
+    )
+    client._read_resource = lambda name: api._field_message(6, list_data)
+    posts = []
+    client.post = lambda endpoint, payload: posts.append((endpoint, payload))
+
+    store_id, filter_id = client.create_store("list-1", "Fish Market")
+
+    [(endpoint, body)] = posts
+    assert endpoint == "data/shopping-lists/update-v2"
+    raw_store, raw_filter = api._all_values(api._parse_fields(body), 1)
+    for raw, handler, op_class in (
+        (raw_store, "new-store", 1), (raw_filter, "new-store-filter", 2)
+    ):
+        operation = api._parse_fields(raw)
+        metadata = api._parse_fields(api._first_value(operation, 1))
+        assert api._first_string(metadata, 2) == handler
+        assert api._first_int(metadata, 4) == op_class
+        assert api._first_string(operation, 2) == "list-1"
+
+    store = api._parse_fields(api._first_value(api._parse_fields(raw_store), 10))
+    assert api._first_string(store, 1) == store_id
+    assert api._first_string(store, 3) == "list-1"
+    assert api._first_string(store, 4) == "Fish Market"
+    assert api._first_int(store, 5) == 4
+    store_filter = api._parse_fields(api._first_value(api._parse_fields(raw_filter), 13))
+    assert api._first_string(store_filter, 1) == filter_id
+    assert api._first_string(store_filter, 3) == "list-1"
+    assert api._first_string(store_filter, 4) == "Fish Market Items"
+    assert api._all_values(store_filter, 5) == [store_id.encode()]
+    assert api._first_int(store_filter, 6) == 0
+    assert api._first_int(store_filter, 7) == 6
+
+
 @pytest.mark.parametrize(
     ("requested", "expected"),
     [

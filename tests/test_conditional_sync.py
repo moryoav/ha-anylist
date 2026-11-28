@@ -508,8 +508,11 @@ def test_store_catalog_and_membership_survive_restore_and_delta(monkeypatch):
     original_stores = costco + wire._field_message(
         9, market + wire._field_string(4, "Market")
     )
+    market_filter = wire._field_message(
+        11, wire._field_string(1, "market-items") + wire._field_string(5, "market")
+    )
     initial = wire._field_message(1, raw_list(items=[item])) + wire._field_message(
-        6, metadata(full=True, extra=original_stores)
+        6, metadata(full=True, extra=original_stores + market_filter)
     )
     renamed = wire._field_message(9, market + wire._field_string(4, "Fish Market"))
     delta = wire._field_message(6, metadata(clock=2, extra=renamed))
@@ -525,6 +528,7 @@ def test_store_catalog_and_membership_survive_restore_and_delta(monkeypatch):
     [before] = client.get_lists()
     assert before.stores == {"costco": "Costco", "market": "Market"}
     assert before.items[0].store_ids == ["market"]
+    assert before.store_filters == {"market-items": ["market"]}
 
     restored = real_client()
     restored.configure_sync(client.export_sync_state(), lambda *_: None, sync.SyncGate())
@@ -532,6 +536,7 @@ def test_store_catalog_and_membership_survive_restore_and_delta(monkeypatch):
     [after] = restored.get_lists()
     assert after.stores == {"costco": "Costco", "market": "Fish Market"}
     assert after.items[0].store_ids == ["market"]
+    assert after.store_filters == before.store_filters
 
 
 def test_bad_delta_is_replaced_without_advancing_its_invalid_cursor(monkeypatch):

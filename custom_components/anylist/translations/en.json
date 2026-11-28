@@ -178,6 +178,15 @@
     "item_stores_unconfirmed": {
       "message": "The requested stores could not be confirmed after refreshing AnyList. Check the item before trying again."
     },
+    "empty_store_name": {
+      "message": "Store name must not be blank."
+    },
+    "store_already_exists": {
+      "message": "A store with this name already exists in this AnyList shopping list."
+    },
+    "store_creation_unconfirmed": {
+      "message": "The new store and its filter could not be confirmed. Check the list in AnyList before trying again."
+    },
     "todo_item_not_found": {
       "message": "The item was not found in this AnyList shopping list."
     },
@@ -379,6 +388,16 @@
         "category_set_id": {
           "name": "Category set ID",
           "description": "Optional exact set ID from get_categories. Use it to distinguish matching names in different sets."
+        }
+      }
+    },
+    "create_store": {
+      "name": "Create store",
+      "description": "Create a store and matching filter in the selected AnyList shopping list.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "Unique name for the new store in the selected list."
         }
       }
     },

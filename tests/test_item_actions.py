@@ -29,12 +29,22 @@ class ItemActionsClient(FakeAnyListClient):
     fail_reads = False
     fail_after_write = False
     ignore_store_write = False
+    ignore_new_filter = False
 
     def get_lists(self) -> list[Any]:
         """Fetch fresh objects without sharing mutable coordinator data."""
         if self.fail_reads:
             raise RuntimeError("offline")
         return deepcopy(self.lists)
+
+    def create_store(self, list_id: str, name: str) -> tuple[str, str]:
+        """Save a new store and its filter in only the selected list."""
+        self.calls.append(("create_store", (list_id, name)))
+        shopping_list = next(value for value in self.lists if value.id == list_id)
+        shopping_list.stores["created-store"] = name
+        if not self.ignore_new_filter:
+            shopping_list.store_filters["created-filter"] = ["created-store"]
+        return "created-store", "created-filter"
 
     def update_item_details(
         self,
@@ -227,6 +237,54 @@ async def test_add_item_with_stores(
     assert action_client.lists[0].items[-1].store_ids == ["market", "costco"]
     assert hass.states.get(ENTITY).attributes["available_stores"] == ["Costco", "Fish Market"]
     assert _stores(hass, "new-item") == ["Costco", "Fish Market"]
+
+
+async def test_create_store_and_assign_an_item(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Create a list-local store, publish it and assign it by name immediately."""
+    other_list = fake_list("list-2", "Hardware", stores={"other": "Bakery"})
+    action_client.lists.append(other_list)
+    response = await hass.services.async_call(
+        DOMAIN,
+        "create_store",
+        {"entity_id": ENTITY, "name": " Bakery "},
+        blocking=True,
+        return_response=True,
+    )
+    assert response[ENTITY] == {"id": "created-store", "name": "Bakery"}
+    assert other_list.stores == {"other": "Bakery"}
+    assert action_client.lists[0].store_filters == {"created-filter": ["created-store"]}
+    assert hass.states.get(ENTITY).attributes["available_stores"] == [
+        "Bakery", "Costco", "Fish Market"
+    ]
+    await _call(hass, "add_item", name="Bread", stores=["Bakery"])
+    assert _stores(hass, "new-item") == ["Bakery"]
+
+
+@pytest.mark.parametrize(
+    ("name", "error"),
+    [("  ", "empty_store_name"), ("  cOsTcO  ", "store_already_exists")],
+)
+async def test_invalid_store_name_is_rejected(
+    hass: HomeAssistant, action_client: ItemActionsClient, name: str, error: str
+) -> None:
+    """Reject blank names and duplicates before sending any creation request."""
+    with pytest.raises(ServiceValidationError) as exc:
+        await _call(hass, "create_store", name=name)
+    assert exc.value.translation_key == error
+    assert not any(op == "create_store" for op, _ in action_client.calls)
+
+
+async def test_create_store_confirms_the_filter(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Report a partial write when the server saves only the store record."""
+    action_client.ignore_new_filter = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_creation_unconfirmed"
+    assert action_client.lists[0].stores["created-store"] == "Bakery"
 
 
 async def test_replace_and_clear_stores(

@@ -371,6 +371,7 @@ def fake_list(
         sort_order_is_set=sort_order_is_set,
         new_item_position=new_item_position,
         stores=stores if stores is not None else {},
+        store_filters={},
     )
 
 

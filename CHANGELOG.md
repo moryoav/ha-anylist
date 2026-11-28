@@ -5,6 +5,7 @@
 - Assign items to existing AnyList stores with `anylist.add_item` and
   `anylist.update_item`. Expose the available stores and each item's store
   assignments on the list's to-do entity.
+- Create a store and its matching AnyList filter with `anylist.create_store`.
 
 ## 0.13.0 - 2026-11-11
 

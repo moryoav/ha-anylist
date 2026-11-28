@@ -128,6 +128,7 @@ Shopping list and recipe actions are available for automations, scripts, and Nod
 
 - `anylist.add_item`
 - `anylist.update_item`
+- `anylist.create_store`
 - `anylist.get_categories`
 - `anylist.create_category`
 - `anylist.refresh`
@@ -195,12 +196,28 @@ the add action reports an ambiguity instead of choosing one. Use the update
 action with a UID, and `todo.update_item` to uncheck the selected item if needed.
 New items retain the normal category matching and **Insert New Items** behavior.
 
-### Assign Items to Stores
+### Create and Assign Stores
 
 In the AnyList mobile app, tap the pencil next to an item on the list, open
 **Stores**, then choose **Create a new store**. AnyList creates a filter for that
 store automatically. The app's stores and filters feature requires AnyList
 Complete. [AnyList's store setup guide](https://help.anylist.com/articles/assign-items-to-stores/)
+
+Use `anylist.create_store` to create a store and its matching filter from Home
+Assistant. This example creates **Fish Market** and its **Fish Market Items**
+filter. Choose a unique store name on the selected list.
+
+```yaml
+action: anylist.create_store
+target:
+  entity_id: todo.anylist_groceries
+data:
+  name: Fish Market
+```
+
+The action refreshes the list and confirms both records before returning. With
+an optional response variable, it returns the store's `id` and `name` under
+the target entity ID.
 
 In Home Assistant, find the list's store names in the `available_stores`
 attribute of its to-do entity under **Developer tools → States**. Each item in

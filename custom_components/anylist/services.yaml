@@ -106,6 +106,22 @@ update_item:
       selector:
         text:
 
+create_store:
+  name: Create store
+  description: Create a store and matching filter in the selected AnyList shopping list.
+  target:
+    entity:
+      integration: anylist
+      domain: todo
+  fields:
+    name:
+      name: Name
+      description: Unique name for the new store in the selected list.
+      required: true
+      example: Fish Market
+      selector:
+        text:
+
 create_category:
   name: Create category
   description: Create a custom category and optionally return its ID and metadata. Reject duplicate names within the selected set. Does not create items or change the default category.

@@ -160,6 +160,7 @@ class ShoppingList:
     new_item_position: str = NEW_ITEM_POSITION_BOTTOM
     category_sets: list[CategorySet] = field(default_factory=list)
     stores: dict[str, str] = field(default_factory=dict)
+    store_filters: dict[str, list[str]] = field(default_factory=dict)
 
 
 def inserts_new_items_at_top(shopping_list: Any) -> bool:
@@ -481,11 +482,11 @@ def _first_int(fields: dict[int, list[tuple[int, Any]]], number: int) -> int | N
     return None
 
 
-def _parse_item_store_ids(fields: dict[int, list[tuple[int, Any]]]) -> list[str]:
-    """Read the repeated store IDs from a PBListItem."""
+def _string_values(fields: dict[int, list[tuple[int, Any]]], number: int) -> list[str]:
+    """Read the nonempty strings in a repeated protobuf field."""
     return [
         raw.decode("utf-8", errors="replace")
-        for raw in _all_values(fields, 16)
+        for raw in _all_values(fields, number)
         if isinstance(raw, bytes) and raw
     ]
 
@@ -519,7 +520,7 @@ def _parse_list_item(data: bytes, fallback_list_id: str | None = None) -> ListIt
         user_id=_first_string(fields, 12),
         product_upc=_first_string(fields, 30),
         category_assignments=category_assignments,
-        store_ids=_parse_item_store_ids(fields),
+        store_ids=_string_values(fields, 16),
     )
 
 
@@ -675,20 +676,19 @@ def _parse_list_category_data(
     return list_id, categories, assignments, category_sets
 
 
-def _parse_list_stores(
-    fields: dict[int, list[tuple[int, Any]]], list_id: str
-) -> dict[str, str]:
-    """Read this list's PBStore records from its merged PBListResponse."""
-    stores = {}
-    for raw_store in _all_values(fields, 9):
-        if not isinstance(raw_store, bytes):
+def _list_store_records(
+    fields: dict[int, list[tuple[int, Any]]], number: int, list_id: str
+) -> dict[str, dict[int, list[tuple[int, Any]]]]:
+    """Index the store or filter records belonging to this shopping list."""
+    records = {}
+    for raw in _all_values(fields, number):
+        if not isinstance(raw, bytes):
             continue
-        store = _parse_fields(raw_store)
-        store_id = _first_string(store, 1)
-        name = _first_string(store, 4)
-        if store_id and name and (_first_string(store, 3) or list_id) == list_id:
-            stores[store_id] = name
-    return stores
+        record = _parse_fields(raw)
+        identifier = _first_string(record, 1)
+        if identifier and (_first_string(record, 3) or list_id) == list_id:
+            records[identifier] = record
+    return records
 
 
 def _parse_shopping_list(data: bytes) -> ShoppingList | None:
@@ -785,7 +785,15 @@ def _parse_shopping_lists_response(data: bytes) -> list[ShoppingList]:
         shopping_list.categories = categories
         shopping_list.category_assignments = assignments
         shopping_list.category_sets = category_sets
-        shopping_list.stores = _parse_list_stores(list_data, list_id)
+        shopping_list.stores = {
+            store_id: name
+            for store_id, record in _list_store_records(list_data, 9, list_id).items()
+            if (name := _first_string(record, 4))
+        }
+        shopping_list.store_filters = {
+            filter_id: _string_values(record, 5)
+            for filter_id, record in _list_store_records(list_data, 11, list_id).items()
+        }
 
     return shopping_lists
 
@@ -1128,6 +1136,8 @@ def _pb_list_operation(
     shopping_list: bytes | None = None,
     operation_class: int = 0,
     updated_category: bytes | None = None,
+    updated_store: bytes | None = None,
+    updated_store_filter: bytes | None = None,
 ) -> bytes:
     """Build PBListOperation."""
     return b"".join(
@@ -1144,6 +1154,8 @@ def _pb_list_operation(
             _field_string(5, original_value),
             _field_message(6, list_item),
             _field_message(7, shopping_list),
+            _field_message(10, updated_store),
+            _field_message(13, updated_store_filter),
             _field_message(17, updated_category),
         )
     )
@@ -1789,6 +1801,67 @@ class AnyListClient:
         return category
 
     @_serialized
+    def create_store(self, list_id: str, name: str) -> tuple[str, str]:
+        """Create a store and its matching filter. Return both AnyList IDs."""
+        if not list_id or not name.strip():
+            raise AnyListError("A list and store name are required")
+
+        # The action refreshes the list before calling this method. Reuse its
+        # merged metadata to append to each separate ordering.
+        lists = _parse_fields(self._read_resource("lists"))
+        list_data = {}
+        for raw in _all_values(lists, 6):
+            if not isinstance(raw, bytes):
+                continue
+            record = _parse_fields(raw)
+            if _first_string(record, 1) == list_id:
+                list_data = record
+                break
+
+        stores = _list_store_records(list_data, 9, list_id)
+        filters = _list_store_records(list_data, 11, list_id)
+        store_index = 1 + max(
+            (_first_int(value, 5) or 0 for value in stores.values()), default=-1
+        )
+        filter_index = 1 + max(
+            (_first_int(value, 7) or 0 for value in filters.values()), default=-1
+        )
+        store_id = _generate_id()
+        filter_id = _generate_id()
+        store = (
+            _field_string(1, store_id)
+            + _field_string(3, list_id)
+            + _field_string(4, name)
+            + _field_int32(5, store_index)
+        )
+        store_filter = (
+            _field_string(1, filter_id)
+            + _field_string(3, list_id)
+            + _field_string(4, f"{name} Items")
+            + _field_string(5, store_id)
+            + _field_bool(6, False)
+            + _field_int32(7, filter_index)
+        )
+        operations = [
+            _pb_list_operation(
+                handler_id="new-store",
+                user_id=self._user_id,
+                list_id=list_id,
+                operation_class=1,
+                updated_store=store,
+            ),
+            _pb_list_operation(
+                handler_id="new-store-filter",
+                user_id=self._user_id,
+                list_id=list_id,
+                operation_class=2,
+                updated_store_filter=store_filter,
+            ),
+        ]
+        self.post("data/shopping-lists/update-v2", _pb_list_operation_list(operations))
+        return store_id, filter_id
+
+    @_serialized
     def update_item_details(
         self,
         list_id: str,
@@ -1857,7 +1930,7 @@ class AnyListClient:
         store_ids: Sequence[str],
     ) -> list[bytes]:
         """Build the dedicated operations for store memberships that change."""
-        current = set(_parse_item_store_ids(item))
+        current = set(_string_values(item, 16))
         requested = set(store_ids)
         changes = (
             ("remove-list-item-store-id", current - requested),
