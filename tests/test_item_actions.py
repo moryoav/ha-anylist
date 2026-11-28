@@ -280,6 +280,24 @@ async def test_unconfirmed_stores_raise(
     assert _stores(hass, "item-1") == ["Costco"]
 
 
+async def test_unconfirmed_reused_item_stays_checked_for_retry(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Keep the same item eligible for reuse when a store change fails."""
+    action_client.ignore_store_write = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "add_item", name="Milk", stores=["Fish Market"])
+    assert exc.value.translation_key == "item_stores_unconfirmed"
+    [item] = action_client.lists[0].items
+    assert item.is_checked
+    assert item.store_ids == ["costco"]
+
+    action_client.ignore_store_write = False
+    await _call(hass, "add_item", name="Milk", stores=["Fish Market"])
+    assert action_client.lists[0].items == [item]
+    assert (item.id, item.is_checked, item.store_ids) == ("item-1", False, ["market"])
+
+
 async def test_updates_read_fresh_cloud_values(
     hass: HomeAssistant,
     action_client: ItemActionsClient,

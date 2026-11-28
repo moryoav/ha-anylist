@@ -590,6 +590,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 await self._async_update_item_fields(
                     current, quantity, item.description, selected, store_ids
                 )
+                if store_ids is not None:
+                    # Keep the checked item available for retry until stores are saved.
+                    await self._async_refresh_after_mutation(current.id, store_ids)
             # Reuse existing item by unchecking it
             _LOGGER.debug(
                 "Reusing existing checked item '%s' instead of creating duplicate",
@@ -601,7 +604,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 self._list_id,
                 existing_item.uid,
             )
-            await self._async_refresh_after_mutation(existing_item.uid, store_ids)
+            await self._async_refresh_after_mutation()
             return
 
         at_top = inserts_new_items_at_top(self.shopping_list)
