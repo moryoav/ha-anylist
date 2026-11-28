@@ -260,6 +260,19 @@ async def test_add_item_with_stores(
     assert _stores(hass, added.id) == ["Costco", "Fish Market"]
 
 
+async def test_actions_accept_number_like_store_names(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Match YAML numbers against AnyList names using Home Assistant's text rules."""
+    shopping_list = action_client.lists[0]
+    shopping_list.stores.update({"seven": "711", "eight": "811"})
+    await _call(hass, "add_item", name="Salmon", stores=[711])
+    added = shopping_list.items[-1]
+    assert _stores(hass, added.id) == ["711"]
+    await _call(hass, "update_item", item=added.id, stores=[811])
+    assert _stores(hass, added.id) == ["811"]
+
+
 async def test_create_store_and_assign_an_item(
     hass: HomeAssistant, action_client: ItemActionsClient
 ) -> None:
