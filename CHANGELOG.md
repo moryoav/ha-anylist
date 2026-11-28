@@ -2,39 +2,16 @@
 
 ## Unreleased
 
-- Assign items to existing AnyList stores with `anylist.add_item` and
-  `anylist.update_item`. Expose the available stores and each item's store
-  assignments on the list's to-do entity.
-- Create a store and its matching AnyList filter with `anylist.create_store`.
-- Reuse matching checked items when retrying an add that did not save the item.
-- Report a conflict when a pending item add targets an item renamed in AnyList.
-- Check the item name on the final client read before retry repairs or reopening.
-- Preserve valid filter edits on `create_store` retries and keep failed
-  filter readbacks unconfirmed until the filter changes.
-- Keep broader reserved filters unconfirmed on the first read after a timeout.
-- Preserve the first observed filter settings across retries of the same creation.
-- Refresh the store and filter catalog after loading a pending creation.
-- Expire saved retries for item and store creation after 24 hours.
-- Use fresh IDs when retrying creation after a saved item, store, or filter was
-  removed, including stores renamed during creation.
-- Accept a single store name in item actions.
-- Save creation completion across restarts if removing the retry record fails.
-- Record confirmed IDs before cleanup so later retries can recognize deletion.
-- Report completed AnyList changes if Home Assistant storage becomes unreadable.
-- Preserve duplicate-store errors if a rejected retry cannot be cleared.
-- Recheck store names before writing to catch duplicates added on another device.
-- Recheck observed store and filter IDs before recovering a partial creation.
-- Validate explicit categories against the current list before creating or
-  reopening items with stores.
-- Apply the requested category to a retried item if its assignment differs.
-- Confirm explicit categories before completing store-aware additions.
-- Retain the checked item's retry ID if its changes cannot be confirmed.
-- Verify saved store memberships and category on the client read before reopening.
-- Resolve the original category selector on the final read before reopening.
-- Reject stale store selections if a name changes during action preparation.
-- Validate store names against the client snapshot used for item updates.
-- Validate store names on the client snapshot before creating items.
-- Confirm store names and memberships together after each item write.
+## 0.14.0 - 2026-11-28
+
+- Assign stores with `anylist.add_item` and `anylist.update_item`. Pass a single
+  name or a list from `available_stores`, or pass an empty list to clear the
+  assignments. View each item's stores in `items_by_category`.
+- Create a store and its matching AnyList filter on the selected shopping list
+  with `anylist.create_store`.
+- Resume interrupted store creation and store-aware item adds for up to 24
+  hours, including across Home Assistant restarts. Confirm saved changes and
+  preserve filter edits made in AnyList.
 
 ## 0.13.0 - 2026-11-11
 
