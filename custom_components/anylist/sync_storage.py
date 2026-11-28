@@ -22,13 +22,15 @@ from .const import ANYLIST_LOGIN_TIMEOUT, DOMAIN
 from .sync import SyncGate
 
 _STORES = f"{DOMAIN}_sync_stores"
+_PENDING_CREATION_TTL = 24 * 60 * 60
 
 
 class PendingCreation(TypedDict):
-    """The values and alternative request keys for an unfinished creation."""
+    """The identity, alternative request keys, and expiry of an unfinished creation."""
 
     values: list[str]
     aliases: list[str]
+    expires_at: float
 
 
 class AnyListSyncStore:
@@ -57,13 +59,24 @@ class AnyListSyncStore:
         self._creation_lock = asyncio.Lock()
 
     async def _async_load_pending_creations(self) -> dict[str, PendingCreation]:
-        """Accept older value lists while keeping their original request keys."""
+        """Drop expired records and give older records an initial expiry."""
         records = await self._pending_creations.async_load() or {}
-        return {
-            key: PendingCreation(values=record, aliases=[])
-            if isinstance(record, list) else record
-            for key, record in records.items()
-        }
+        now = time.time()
+        active: dict[str, PendingCreation] = {}
+        for key, saved in records.items():
+            values, aliases = (saved, []) if isinstance(saved, list) else (
+                saved["values"], saved["aliases"]
+            )
+            expires_at = (
+                now + _PENDING_CREATION_TTL
+                if isinstance(saved, list)
+                else saved.get("expires_at", now + _PENDING_CREATION_TTL)
+            )
+            if expires_at > now:
+                active[key] = PendingCreation(values=values, aliases=aliases, expires_at=expires_at)
+        if active != records:
+            await self._pending_creations.async_save(dict(active))
+        return active
 
     async def async_get_pending_creation(self, key: str) -> list[str] | None:
         """Read an unfinished creation independently of the sync snapshots."""
@@ -95,12 +108,17 @@ class AnyListSyncStore:
         """Save a creation's identity before writing to AnyList, or clear it."""
         async with self._creation_lock:
             records = await self._async_load_pending_creations()
-            record = (
-                PendingCreation(values=values, aliases=list(aliases))
-                if values is not None
-                else None
-            )
-            if records.get(key) == record:
+            previous = records.get(key)
+            record = None
+            if values is not None:
+                record = PendingCreation(
+                    values=values,
+                    aliases=list(aliases),
+                    expires_at=time.time() + _PENDING_CREATION_TTL,
+                )
+                if previous is not None and previous["values"] == values:
+                    record["expires_at"] = previous["expires_at"]
+            if previous == record:
                 return
             updated: dict[str, PendingCreation | list[str]] = dict(records)
             if record is None:

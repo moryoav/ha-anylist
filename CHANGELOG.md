@@ -8,6 +8,7 @@
 - Create a store and its matching AnyList filter with `anylist.create_store`.
 - Reuse matching checked items when retrying an add that did not save the item.
 - Preserve changes to store filters when retrying an interrupted `create_store`.
+- Expire saved retries for item and store creation after 24 hours.
 
 ## 0.13.0 - 2026-11-11
 

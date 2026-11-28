@@ -268,6 +268,27 @@ async def test_reconfigure_then_remove_deletes_the_accounts_saved_contents(hass)
         assert await restored.async_get_pending_creation("retry") is None
 
 
+async def test_pending_creations_expire_after_reload(hass, hass_storage):
+    """Expire saved identities and aliases without extending their age on retry."""
+    with patch.object(sync_storage, "time") as clock:
+        clock.time.return_value = 100_000
+        store = await async_get_sync_store(hass, "user@example.com")
+        await store.async_set_pending_creation("expired", ["old-id"])
+
+        clock.time.return_value += 23 * 3600
+        await store.async_set_pending_creation("expired", ["old-id"], aliases=("alias",))
+        await store.async_set_pending_creation("active", ["new-id"])
+        assert await store.async_match_pending_creation(("alias",)) is not None
+
+        clock.time.return_value += 3600
+        hass.data.pop("anylist_sync_stores")
+        restored = await async_get_sync_store(hass, "user@example.com")
+        assert await restored.async_match_pending_creation(("alias",)) is None
+        assert await restored.async_get_pending_creation("active") == ["new-id"]
+        saved = hass_storage[f"{DOMAIN}.pending_creations.{store.key}"]["data"]
+        assert set(saved) == {"active"}
+
+
 async def test_removal_deletes_cached_contents_but_keeps_an_active_ban(hass):
     """Deleting/readding an entry cannot bypass an unexpired server pause."""
     store = await async_get_sync_store(hass, "user@example.com")

@@ -220,8 +220,8 @@ an optional response variable, it returns the store's `id` and `name` under
 the target entity ID.
 
 If the action times out or AnyList saves the store without its filter, run the
-action again with the same name. The retry works after a Home Assistant reload,
-ignores capitalization, and creates any records AnyList did not save.
+action again with the same name within 24 hours. The retry works across Home
+Assistant reloads, ignores capitalization, and completes the missing records.
 
 In Home Assistant, find the list's store names in the `available_stores`
 attribute of its to-do entity under **Developer tools → States**. Items in
@@ -233,7 +233,7 @@ Use `stores: []` to clear its assignments, or omit `stores` to keep them when
 updating or reusing a checked item.
 
 If adding a new item reports an error after saving the item, repeat the action
-with the same data. The integration uses the original item ID to finish the
+within 24 hours with the same data. The integration uses the saved item to finish the
 store assignment.
 
 ```yaml
