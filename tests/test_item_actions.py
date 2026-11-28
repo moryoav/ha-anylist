@@ -341,7 +341,7 @@ async def test_invalid_store_name_is_rejected(
 async def test_retry_a_partially_created_store(
     hass: HomeAssistant, action_client: ItemActionsClient, timed_out: bool
 ) -> None:
-    """Finish the same filter when a previous attempt saved only its store."""
+    """Complete a pending store across reloads and changes in name casing."""
     action_client.ignore_new_filter = True
     action_client.fail_store_response = timed_out
     with pytest.raises(HomeAssistantError) as exc:
@@ -355,7 +355,8 @@ async def test_retry_a_partially_created_store(
 
     action_client.ignore_new_filter = False
     action_client.fail_store_response = False
-    await _call(hass, "create_store", name="Bakery")
+    await _reload_client(hass, action_client)
+    await _call(hass, "create_store", name=" bakery ")
     assert action_client.lists[0].stores == {
         "market": "Fish Market", "costco": "Costco", store_id: "Bakery"
     }
@@ -364,6 +365,9 @@ async def test_retry_a_partially_created_store(
     }
     calls = [args for action, args in action_client.calls if action == "create_store"]
     assert calls == [first_call, first_call]
+    with pytest.raises(ServiceValidationError) as exc:
+        await _call(hass, "create_store", name="BAKERY")
+    assert exc.value.translation_key == "store_already_exists"
 
 
 @pytest.mark.parametrize("flag", ["filter_includes_unassigned", "filter_shows_all"])

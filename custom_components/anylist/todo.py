@@ -122,7 +122,6 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         super().__init__(coordinator, client, shopping_list, config_entry)
         self._attr_unique_id = f"anylist_{shopping_list.id}"
         self._item_action_lock = asyncio.Lock()
-        self._pending_store_creations: dict[str, tuple[str, str]] = {}
 
     @property
     def supported_features(self) -> TodoListEntityFeature:
@@ -482,13 +481,16 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 translation_domain=DOMAIN, translation_key="empty_store_name"
             )
         normalized = normalize_item_name(name)
+        creation_key = self._creation_key("store", normalized)
         async with self._item_action_lock:
             await self._async_refresh_list()
             stores = self.shopping_list.stores
-            ids = self._pending_store_creations.get(name)
-            if ids is None or stores.get(ids[0], name) != name:
-                ids = new_store_ids()
-            store_id, filter_id = ids
+            sync_store = self._config_entry.runtime_data.sync_store
+            pending = await sync_store.async_get_pending_creation(creation_key)
+            saved_name, store_id, filter_id = pending or [name, *new_store_ids()]
+            if stores.get(store_id, saved_name) != saved_name:
+                saved_name = name
+                store_id, filter_id = new_store_ids()
             if any(
                 identifier != store_id and normalize_item_name(existing) == normalized
                 for identifier, existing in stores.items()
@@ -497,13 +499,19 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     translation_domain=DOMAIN, translation_key="store_already_exists"
                 )
             # The server might save a record before the request times out.
-            self._pending_store_creations[name] = ids
+            await sync_store.async_set_pending_creation(
+                creation_key, [saved_name, store_id, filter_id]
+            )
             await self._async_call_client(
-                "create store", self._client.create_store, self._list_id, name, ids
+                "create store",
+                self._client.create_store,
+                self._list_id,
+                saved_name,
+                (store_id, filter_id),
             )
             await self._async_refresh_list()
             shopping_list = self.shopping_list
-            store_saved = shopping_list.stores.get(store_id) == name
+            store_saved = shopping_list.stores.get(store_id) == saved_name
             filter_saved = (
                 shopping_list.store_filters.get(filter_id) == ListStoreFilter([store_id])
             )
@@ -512,8 +520,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     translation_domain=DOMAIN,
                     translation_key="store_creation_unconfirmed",
                 )
-            self._pending_store_creations.pop(name)
-            return {"id": store_id, "name": name}
+            await sync_store.async_set_pending_creation(creation_key, None)
+            return {"id": store_id, "name": saved_name}
 
     async def async_update_item(
         self,
