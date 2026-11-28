@@ -363,6 +363,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 creation_aliases = (name_key, store_id_key)
                 sync_store = self._config_entry.runtime_data.sync_store
                 match = await sync_store.async_match_pending_creation(creation_aliases)
+                self._check_store_selection(stores, store_ids)
                 if match is not None:
                     creation_key, pending = match
                     values = pending["values"]
@@ -391,6 +392,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                             raise ServiceValidationError(
                                 translation_domain=DOMAIN, translation_key="todo_item_not_found"
                             )
+                        self._check_store_selection(stores, store_ids)
                         selected = self._resolve_item_category(category, category_id, category_set_id)
                         category_change = (
                             selected
@@ -419,6 +421,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                         return
                     if item_id in pending["observed_ids"] or values[1:] == ["uncheck"]:
                         await sync_store.async_set_pending_creation(creation_key, None)
+                        self._check_store_selection(stores, store_ids)
                         creation_key = name_key
                         item_id = None
 
@@ -440,6 +443,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 category_id=category_id,
                 category_set_id=category_set_id,
                 store_ids=store_ids,
+                store_names=stores,
                 creation_key=creation_key,
                 creation_aliases=creation_aliases,
                 item_id=item_id,
@@ -705,7 +709,14 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         """Resolve unique exact store names from the freshly loaded list."""
         if names is None:
             return None
-        stores = self.shopping_list.stores
+        shopping_list = self.shopping_list
+        if shopping_list is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="shopping_list_not_found",
+                translation_placeholders={"identifier": self._list_id},
+            )
+        stores = shopping_list.stores
         selected = []
         for name in dict.fromkeys(names):
             matches = [store_id for store_id, value in stores.items() if value == name]
@@ -717,6 +728,15 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 )
             selected.append(matches[0])
         return selected
+
+    def _check_store_selection(
+        self, names: list[str] | None, expected_ids: list[str] | None
+    ) -> None:
+        """Require the store names to resolve to the IDs used for retry lookup."""
+        if self._resolve_store_ids(names) != expected_ids:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="store_selection_changed"
+            )
 
     @staticmethod
     def _item_has_category(item: ListItem, category: ListCategory) -> bool:
@@ -771,6 +791,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         category_id: str | None = None,
         category_set_id: str | None = None,
         store_ids: list[str] | None = None,
+        store_names: list[str] | None = None,
         creation_key: str | None = None,
         creation_aliases: tuple[str, ...] = (),
         item_id: str | None = None,
@@ -826,6 +847,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             await sync_store.async_set_pending_creation(
                 creation_key, [item_id], aliases=creation_aliases
             )
+            self._check_store_selection(store_names, store_ids)
             if selected is not None:
                 selected = self._resolve_item_category(category, category_id, category_set_id)
 

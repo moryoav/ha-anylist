@@ -511,6 +511,54 @@ async def test_retry_an_unsaved_add_checks_current_items(
     assert shopping_list.items[1:] == matches
 
 
+@pytest.mark.parametrize("stage", ["lookup", "reserve", "retry"])
+async def test_add_rejects_changed_store_ids_during_retry_storage(
+    hass: HomeAssistant, action_client: ItemActionsClient, stage: str
+) -> None:
+    """Reject a store name remapped while awaiting storage and retry safely."""
+    shopping_list = action_client.lists[0]
+    request = {"name": "Salmon", "stores": ["Fish Market"]}
+    if stage == "retry":
+        original_add = action_client.add_item_with_details
+
+        def add_without_stores(*args: Any) -> Any:
+            """Keep the first item visible without its store assignment."""
+            item = original_add(*args)
+            item.store_ids = []
+            return item
+
+        with (
+            patch.object(action_client, "add_item_with_details", side_effect=add_without_stores),
+            pytest.raises(HomeAssistantError),
+        ):
+            await _call(hass, "add_item", **request)
+
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    sync_store = entry.runtime_data.sync_store
+    method = "async_match_pending_creation" if stage == "lookup" else "async_set_pending_creation"
+    original = getattr(sync_store, method)
+
+    async def remap_store_after_storage(*args: Any, **kwargs: Any) -> Any:
+        """Publish a different store with the same name before the action resumes."""
+        result = await original(*args, **kwargs)
+        shopping_list.stores.update({"market": "Seafood", "new-market": "Fish Market"})
+        await entry.runtime_data.coordinator.async_refresh()
+        return result
+
+    original_items = deepcopy(shopping_list.items)
+    with (
+        patch.object(sync_store, method, side_effect=remap_store_after_storage),
+        pytest.raises(ServiceValidationError) as exc,
+    ):
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "store_selection_changed"
+    assert shopping_list.items == original_items
+
+    await _call(hass, "add_item", **request)
+    [item] = shopping_list.items[1:]
+    assert item.store_ids == ["new-market"]
+
+
 async def test_retry_replaces_an_item_deleted_after_readback(
     hass: HomeAssistant, action_client: ItemActionsClient
 ) -> None:

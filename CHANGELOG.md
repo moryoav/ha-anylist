@@ -21,6 +21,7 @@
 - Validate explicit categories against the current list before creating or
   reopening items with stores.
 - Apply the requested category to a retried item if its assignment differs.
+- Reject stale store selections if a name changes during action preparation.
 
 ## 0.13.0 - 2026-11-11
 

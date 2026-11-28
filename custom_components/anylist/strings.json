@@ -175,6 +175,9 @@
     "store_ambiguous": {
       "message": "More than one store in this list is named {name}. Give the stores distinct names in AnyList."
     },
+    "store_selection_changed": {
+      "message": "A store name now refers to a different store. Repeat the action to use the current store list."
+    },
     "item_stores_unconfirmed": {
       "message": "The requested stores could not be confirmed after refreshing AnyList. Check the item before trying again."
     },
