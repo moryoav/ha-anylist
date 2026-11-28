@@ -178,6 +178,9 @@
     "item_stores_unconfirmed": {
       "message": "The requested stores could not be confirmed after refreshing AnyList. Check the item before trying again."
     },
+    "item_uncheck_unconfirmed": {
+      "message": "The item is still checked off in AnyList. Retry the same action to make it active."
+    },
     "empty_store_name": {
       "message": "Store name must not be blank."
     },

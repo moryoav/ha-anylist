@@ -300,9 +300,9 @@ async def test_create_store_and_assign_an_item(
     assert _stores(hass, action_client.lists[0].items[-1].id) == ["Bakery"]
 
 
-@pytest.mark.parametrize("timed_out", [False, True])
+@pytest.mark.parametrize("interruption", ["unconfirmed", "timeout", "checked"])
 async def test_retry_an_add_with_unconfirmed_stores(
-    hass: HomeAssistant, action_client: ItemActionsClient, timed_out: bool
+    hass: HomeAssistant, action_client: ItemActionsClient, interruption: str
 ) -> None:
     """Retry the exact add after a reload without modifying a same-named item."""
     shopping_list = action_client.lists[0]
@@ -314,7 +314,7 @@ async def test_retry_an_add_with_unconfirmed_stores(
         """Simulate an item saved without its assignments, with or without a timeout."""
         added = original_add(*args)
         added.store_ids = []
-        if timed_out:
+        if interruption == "timeout":
             raise TimeoutError("Item saved before the request timed out")
         return added
 
@@ -324,16 +324,40 @@ async def test_retry_an_add_with_unconfirmed_stores(
     ):
         await _call(hass, "add_item", name="Salmon", stores=["Fish Market"])
     assert exc.value.translation_key == (
-        "todo_mutation_failed" if timed_out else "item_stores_unconfirmed"
+        "todo_mutation_failed" if interruption == "timeout" else "item_stores_unconfirmed"
     )
     added = shopping_list.items[-1]
     assert added.id != existing.id and added.store_ids == []
+    added.is_checked = interruption == "checked"
 
     await _reload_client(hass, action_client)
     await _call(hass, "add_item", name="Salmon", stores=["Fish Market"])
     assert shopping_list.items[1:] == [existing, added]
     assert existing.store_ids == []
+    assert not added.is_checked
     assert _stores(hass, added.id) == ["Fish Market"]
+
+
+async def test_retry_when_reused_item_was_unchecked_before_timeout(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Keep the original checked-item ID if the uncheck response is lost."""
+    original_uncheck = action_client.uncheck_item
+
+    def uncheck_then_timeout(list_id: str, item_id: str) -> None:
+        """Apply the uncheck, then simulate an interrupted response."""
+        original_uncheck(list_id, item_id)
+        raise TimeoutError("Item unchecked before the request timed out")
+
+    with (
+        patch.object(action_client, "uncheck_item", side_effect=uncheck_then_timeout),
+        pytest.raises(HomeAssistantError),
+    ):
+        await _call(hass, "add_item", name="Milk", stores=["Fish Market"])
+
+    await _call(hass, "add_item", name="Milk", stores=["Fish Market"])
+    [item] = action_client.lists[0].items
+    assert (item.id, item.is_checked, item.store_ids) == ("item-1", False, ["market"])
 
 
 @pytest.mark.parametrize(

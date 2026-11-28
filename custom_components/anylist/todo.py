@@ -366,6 +366,11 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                                 saved, None, None, None, store_ids
                             )
                             await self._async_refresh_after_mutation(item_id, store_ids)
+                        if any(
+                            item.id == item_id and item.is_checked
+                            for item in self.shopping_list.items
+                        ):
+                            await self._async_uncheck_reused_item(item_id, store_ids)
                         await sync_store.async_set_pending_creation(creation_key, None)
                         return
 
@@ -688,13 +693,14 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 "Reusing existing checked item '%s' instead of creating duplicate",
                 item.summary,
             )
-            await self._async_call_client(
-                "uncheck reused todo item",
-                self._client.uncheck_item,
-                self._list_id,
-                existing_item.uid,
-            )
-            await self._async_refresh_after_mutation()
+            if creation_key is not None and existing_item.uid is not None:
+                sync_store = self._config_entry.runtime_data.sync_store
+                await sync_store.async_set_pending_creation(
+                    creation_key, [existing_item.uid]
+                )
+            await self._async_uncheck_reused_item(existing_item.uid, store_ids)
+            if creation_key is not None and existing_item.uid is not None:
+                await sync_store.async_set_pending_creation(creation_key, None)
             return
 
         if creation_key is not None:
@@ -763,6 +769,22 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         )
         if creation_key is not None:
             await sync_store.async_set_pending_creation(creation_key, None)
+
+    async def _async_uncheck_reused_item(
+        self, item_id: str | None, store_ids: list[str] | None
+    ) -> None:
+        """Make a reused item active and confirm it for store-aware actions."""
+        await self._async_call_client(
+            "uncheck reused todo item", self._client.uncheck_item, self._list_id, item_id
+        )
+        await self._async_refresh_after_mutation(item_id, store_ids)
+        if store_ids is not None and not any(
+            item.id == item_id and not item.is_checked
+            for item in self.shopping_list.items
+        ):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="item_uncheck_unconfirmed"
+            )
 
     def _find_checked_item_by_name(self, name: str) -> TodoItem | None:
         """Find an existing checked-off item by name (case insensitive)."""
