@@ -9,6 +9,7 @@
 - Reuse matching checked items when retrying an add that did not save the item.
 - Preserve filter edits on `create_store` retries and confirm the filter still
   limits items by store.
+- Refresh the store and filter catalog after loading a pending creation.
 - Expire saved retries for item and store creation after 24 hours.
 - Use fresh IDs when retrying creation after a saved item, store, or filter was
   removed, including stores renamed during creation.

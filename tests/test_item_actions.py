@@ -751,6 +751,34 @@ async def test_ineffective_filter_reports_duplicate_when_cleanup_fails(
     assert [action for action, _ in action_client.calls].count("create_store") == 1
 
 
+async def test_store_retry_refreshes_the_filter_after_pending_lookup(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Restore a filter removed while the action loads the retry record."""
+    action_client.fail_store_response = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "todo_mutation_failed"
+    action_client.fail_store_response = False
+    shopping_list = action_client.lists[0]
+    [filter_id] = shopping_list.store_filters
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    sync_store = entry.runtime_data.sync_store
+    original_get = sync_store.async_get_pending_creation
+
+    async def get_then_remove_filter(key: str) -> Any:
+        """Publish a newer snapshot before returning the persisted retry."""
+        pending = await original_get(key)
+        shopping_list.store_filters.pop(filter_id)
+        await entry.runtime_data.coordinator.async_refresh()
+        return pending
+
+    with patch.object(sync_store, "async_get_pending_creation", side_effect=get_then_remove_filter):
+        await _call(hass, "create_store", name="Bakery")
+    [store_id] = [key for key, name in shopping_list.stores.items() if name == "Bakery"]
+    assert list(shopping_list.store_filters.values()) == [ListStoreFilter([store_id])]
+
+
 @pytest.mark.parametrize(
     ("remove_store", "renamed"), [(False, False), (True, False), (True, True)]
 )

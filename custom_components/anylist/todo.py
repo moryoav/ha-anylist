@@ -526,12 +526,12 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         normalized = normalize_item_name(name)
         creation_key = self._creation_key("store", normalized)
         async with self._item_action_lock:
+            sync_store = self._config_entry.runtime_data.sync_store
+            pending = await sync_store.async_get_pending_creation(creation_key)
             await self._async_refresh_list()
             shopping_list = self.shopping_list
             stores = shopping_list.stores
             filters = shopping_list.store_filters
-            sync_store = self._config_entry.runtime_data.sync_store
-            pending = await sync_store.async_get_pending_creation(creation_key)
             observed_ids = pending["observed_ids"] if pending else []
             saved_name, store_id, filter_id = (
                 pending["values"] if pending else [name, *new_store_ids()]
