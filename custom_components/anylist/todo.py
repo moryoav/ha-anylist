@@ -392,13 +392,24 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                                 translation_domain=DOMAIN, translation_key="todo_item_not_found"
                             )
                         selected = self._resolve_item_category(category, category_id, category_set_id)
-                        if set(saved.store_ids) != set(store_ids):
+                        category_change = (
+                            selected
+                            if selected is not None and not self._item_has_category(saved, selected)
+                            else None
+                        )
+                        if category_change is not None or set(saved.store_ids) != set(store_ids):
                             await self._async_update_item_fields(
-                                saved, None, None, None, store_ids
+                                saved, None, None, category_change, store_ids
                             )
                             await self._async_refresh_after_mutation(item_id, store_ids)
-                            if selected is not None:
-                                self._resolve_item_category(category, category_id, category_set_id)
+                            selected = self._resolve_item_category(category, category_id, category_set_id)
+                            if selected is not None and not any(
+                                item.id == item_id and self._item_has_category(item, selected)
+                                for item in self.shopping_list.items
+                            ):
+                                raise HomeAssistantError(
+                                    translation_domain=DOMAIN, translation_key="item_category_unconfirmed"
+                                )
                         if any(
                             item.id == item_id and item.is_checked
                             for item in self.shopping_list.items
@@ -687,6 +698,17 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 )
             selected.append(matches[0])
         return selected
+
+    @staticmethod
+    def _item_has_category(item: ListItem, category: ListCategory) -> bool:
+        """Check for the exact category assignment in the requested set."""
+        assignments = getattr(item, "category_assignments", ()) or (item.category_assignment,)
+        return any(
+            assignment is not None
+            and assignment.category_group_id == category.category_group_id
+            and assignment.category_id == category.id
+            for assignment in assignments
+        )
 
     async def _async_update_item_fields(
         self,

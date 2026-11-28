@@ -20,6 +20,7 @@
 - Recheck store names before writing to catch duplicates added on another device.
 - Validate explicit categories against the current list before creating or
   reopening items with stores.
+- Apply the requested category to a retried item if its assignment differs.
 
 ## 0.13.0 - 2026-11-11
 

@@ -386,6 +386,39 @@ async def test_add_validates_categories_after_retry_storage(hass, category_clien
     assert not any(action.startswith("add_item") for action, _ in category_client.calls)
 
 
+@pytest.mark.parametrize("category_changed", [False, True])
+async def test_add_retry_applies_the_current_explicit_category(
+    hass, category_client, category_changed
+):
+    """Restore stores and apply a category change only when the name resolves differently."""
+    shopping_list = category_client.lists[0]
+    shopping_list.stores["costco"] = "Costco"
+    original_add = category_client.add_item_to_category
+
+    def add_without_stores(*args):
+        """Save the category assignment without saving the requested stores."""
+        item = original_add(*args)
+        item.store_ids = []
+        return item
+
+    data = {"name": "Tape", "category": "Workshop Supplies", "stores": ["Costco"]}
+    with (
+        patch.object(category_client, "add_item_to_category", side_effect=add_without_stores),
+        pytest.raises(HomeAssistantError),
+    ):
+        await call(hass, "add_item", **data)
+    item = shopping_list.items[-1]
+    if category_changed:
+        shopping_list.categories[1].name = "Former Workshop Supplies"
+        shopping_list.categories[2].name = "Workshop Supplies"
+
+    await call(hass, "add_item", **data)
+    assert shopping_list.items[1:] == [item]
+    assert item.store_ids == ["costco"]
+    assert item.category_assignment.category_id == ("other-a" if category_changed else "tools-a")
+    assert any(op == "update_item_category" for op, _ in category_client.calls) == category_changed
+
+
 @pytest.mark.parametrize("with_fields", [False, True])
 async def test_reuse_applies_explicit_category_and_preserves_metadata(
     hass, category_client, with_fields
