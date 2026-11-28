@@ -42,7 +42,9 @@ class ItemActionsClient(FakeAnyListClient):
             raise RuntimeError("offline")
         return deepcopy(self.lists)
 
-    def create_store(self, list_id: str, name: str, ids: tuple[str, str]) -> None:
+    def create_store(
+        self, list_id: str, name: str, ids: tuple[str, str], observed_ids: tuple[str, ...] = ()
+    ) -> bool:
         """Save the store and filter, or finish saving a pending filter."""
         self.calls.append(("create_store", (list_id, name, ids)))
         shopping_list = next(value for value in self.lists if value.id == list_id)
@@ -56,6 +58,7 @@ class ItemActionsClient(FakeAnyListClient):
             )
         if self.fail_store_response:
             raise TimeoutError("Store saved before the request timed out")
+        return True
 
     def update_item_details(
         self,
@@ -913,6 +916,62 @@ async def test_store_retry_refreshes_the_filter_after_pending_lookup(
     assert list(shopping_list.store_filters.values()) == [ListStoreFilter([store_id])]
 
 
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_store_retry_rechecks_reserved_records_at_the_client(
+    hass: HomeAssistant, action_client: ItemActionsClient, deleted: bool
+) -> None:
+    """Leave a deleted store or a new app filter alone when the client finds it."""
+    action_client.ignore_new_filter = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_creation_unconfirmed"
+    shopping_list = action_client.lists[0]
+    [store_id] = [key for key, name in shopping_list.stores.items() if name == "Bakery"]
+    client = wire.AnyListClient(
+        access_token="access", refresh_token="refresh", user_id="user-1",
+        is_premium_user=True, client_identifier="client-1",
+    )
+
+    def read_lists(resource: str, *, force_refresh: bool = False) -> bytes:
+        """Expose an app-side change on the client's pre-write read."""
+        assert resource == "lists" and force_refresh
+        metadata = wire._field_string(1, "list-1")
+        if deleted:
+            shopping_list.stores.pop(store_id)
+        else:
+            shopping_list.store_filters["app-filter"] = ListStoreFilter([store_id, "costco"])
+            metadata += wire._field_message(
+                9, wire._field_string(1, store_id) + wire._field_string(4, "Bakery")
+            )
+            metadata += wire._field_message(
+                11,
+                wire._field_string(1, "app-filter")
+                + wire._field_string(5, store_id)
+                + wire._field_string(5, "costco"),
+            )
+        return wire._field_message(6, metadata)
+
+    with (
+        patch.object(client, "_read_resource", side_effect=read_lists),
+        patch.object(client, "post") as post,
+        patch.object(action_client, "create_store", side_effect=client.create_store),
+    ):
+        if deleted:
+            with pytest.raises(HomeAssistantError, match="was removed"):
+                await _call(hass, "create_store", name="Bakery")
+        else:
+            await _call(hass, "create_store", name="Bakery")
+        post.assert_not_called()
+
+    if deleted:
+        action_client.ignore_new_filter = False
+        await _call(hass, "create_store", name="Bakery")
+        assert store_id not in shopping_list.stores
+        assert list(shopping_list.stores.values()).count("Bakery") == 1
+    else:
+        assert shopping_list.store_filters == {"app-filter": ListStoreFilter([store_id, "costco"])}
+
+
 @pytest.mark.parametrize(
     ("remove_store", "renamed"), [(False, False), (True, False), (True, True)]
 )
@@ -923,11 +982,14 @@ async def test_retry_replaces_store_records_deleted_after_readback(
     shopping_list = action_client.lists[0]
     original_create = action_client.create_store
 
-    def create_and_rename(list_id: str, name: str, ids: tuple[str, str]) -> None:
+    def create_and_rename(
+        list_id: str, name: str, ids: tuple[str, str], observed_ids: tuple[str, ...]
+    ) -> bool:
         """Allow an app-side rename before the creation readback."""
-        original_create(list_id, name, ids)
+        wrote = original_create(list_id, name, ids, observed_ids)
         if renamed:
             shopping_list.stores[ids[0]] = "Bread Shop"
+        return wrote
 
     action_client.filter_includes_unassigned = True
     with (

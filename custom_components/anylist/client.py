@@ -1842,8 +1842,10 @@ class AnyListClient:
         return category
 
     @_serialized
-    def create_store(self, list_id: str, name: str, ids: tuple[str, str]) -> None:
-        """Create the store and filter records still missing for the given IDs."""
+    def create_store(
+        self, list_id: str, name: str, ids: tuple[str, str], observed_ids: Sequence[str] = ()
+    ) -> bool:
+        """Revalidate a store and filter reservation and report whether it needed a write."""
         if not list_id or not name.strip():
             raise AnyListError("A list and store name are required")
 
@@ -1862,6 +1864,8 @@ class AnyListClient:
         filters = _list_store_records(list_data, 11, list_id)
         store_id, filter_id = ids
         saved_store = stores.get(store_id)
+        if saved_store is None and store_id in observed_ids:
+            raise AnyListError("The saved AnyList store was removed. Repeat the action to use fresh IDs")
         if saved_store is not None and _first_string(saved_store, 4) != name:
             raise AnyListError("The previously created store has a different name")
         normalized_name = normalize_item_name(name)
@@ -1871,6 +1875,14 @@ class AnyListClient:
             for identifier, record in stores.items()
         ):
             raise AnyListStoreExistsError("A store with that name already exists")
+
+        if saved_store is not None and any(
+            store_id in _string_values(record, 5) and not _first_bool(record, 9)
+            for record in filters.values()
+        ):
+            return False
+        if filter_id in observed_ids and filter_id not in filters:
+            raise AnyListError("The saved AnyList filter was removed. Repeat the action to use a fresh ID")
 
         operations = []
         if saved_store is None:
@@ -1915,6 +1927,7 @@ class AnyListClient:
             )
         if operations:
             self.post("data/shopping-lists/update-v2", _pb_list_operation_list(operations))
+        return bool(operations)
 
     @_serialized
     def update_item_details(

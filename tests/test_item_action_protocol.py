@@ -218,6 +218,21 @@ def test_store_creation_retry_only_sends_the_missing_filter(filter_exists: bool)
     assert api._first_string(store_filter, 5) == "market"
 
 
+def test_store_creation_refuses_to_restore_an_observed_deleted_filter() -> None:
+    """Use the fresh snapshot to prevent reissuing a deleted filter ID."""
+    client = _client()
+    list_data = api._field_string(1, "list-1") + api._field_message(
+        9, api._field_string(1, "market") + api._field_string(4, "Fish Market")
+    )
+    client._read_resource = lambda name, **kwargs: api._field_message(6, list_data)
+    posts = []
+    client.post = lambda endpoint, payload: posts.append((endpoint, payload))
+    observed = ("market", "market-filter")
+    with pytest.raises(api.AnyListError, match="filter was removed"):
+        client.create_store("list-1", "Fish Market", observed, observed)
+    assert posts == []
+
+
 @pytest.mark.parametrize(
     ("requested", "expected"),
     [
