@@ -130,7 +130,8 @@ def test_create_store_appends_store_and_filter_in_one_request() -> None:
     posts = []
     client.post = lambda endpoint, payload: posts.append((endpoint, payload))
 
-    store_id, filter_id = client.create_store("list-1", "Fish Market")
+    store_id, filter_id = api.new_store_ids()
+    client.create_store("list-1", "Fish Market", (store_id, filter_id))
 
     [(endpoint, body)] = posts
     assert endpoint == "data/shopping-lists/update-v2"
@@ -171,10 +172,10 @@ def test_store_creation_retry_only_sends_the_missing_filter(filter_exists: bool)
     posts = []
     client.post = lambda endpoint, payload: posts.append((endpoint, payload))
     pending = ("market", "market-filter")
-    with pytest.raises(api.AnyListNotFoundError):
+    with pytest.raises(api.AnyListError, match="different name"):
         client.create_store("list-1", "Another Store", pending)
     assert posts == []
-    assert client.create_store("list-1", "Fish Market", pending) == pending
+    client.create_store("list-1", "Fish Market", pending)
     if filter_exists:
         assert posts == []
         return

@@ -35,6 +35,7 @@ from .client import (
     SORT_ORDER_MANUAL,
     async_call_with_timeout,
     inserts_new_items_at_top,
+    new_store_ids,
 )
 from .const import ANYLIST_REQUEST_TIMEOUT, DOMAIN
 from .entity import AnyListListEntity, find_shopping_list, selected_list_ids
@@ -449,35 +450,34 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         async with self._item_action_lock:
             await self._async_refresh_list()
             stores = self.shopping_list.stores
-            pending = self._pending_store_creations.get(name)
-            if pending is not None and stores.get(pending[0]) != name:
-                self._pending_store_creations.pop(name)
-                pending = None
-            if pending is None and any(
-                normalize_item_name(existing) == normalized
-                for existing in stores.values()
+            ids = self._pending_store_creations.get(name)
+            if ids is None or stores.get(ids[0], name) != name:
+                ids = new_store_ids()
+            store_id, filter_id = ids
+            if any(
+                identifier != store_id and normalize_item_name(existing) == normalized
+                for identifier, existing in stores.items()
             ):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="store_already_exists"
                 )
-            created = await self._async_call_client(
-                "create store", self._client.create_store, self._list_id, name, pending
+            # The server might save a record before the request times out.
+            self._pending_store_creations[name] = ids
+            await self._async_call_client(
+                "create store", self._client.create_store, self._list_id, name, ids
             )
-            self._pending_store_creations[name] = created
-            store_id, filter_id = created
             await self._async_refresh_list()
             shopping_list = self.shopping_list
             store_saved = shopping_list.stores.get(store_id) == name
             filter_saved = (
                 shopping_list.store_filters.get(filter_id) == ListStoreFilter([store_id])
             )
-            if not store_saved or filter_saved:
-                self._pending_store_creations.pop(name)
             if not (store_saved and filter_saved):
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
                     translation_key="store_creation_unconfirmed",
                 )
+            self._pending_store_creations.pop(name)
             return {"id": store_id, "name": name}
 
     async def async_update_item(

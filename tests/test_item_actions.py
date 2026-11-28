@@ -31,6 +31,7 @@ class ItemActionsClient(FakeAnyListClient):
     fail_after_write = False
     ignore_store_write = False
     ignore_new_filter = False
+    fail_store_response = False
     filter_includes_unassigned = False
     filter_shows_all = False
 
@@ -40,27 +41,20 @@ class ItemActionsClient(FakeAnyListClient):
             raise RuntimeError("offline")
         return deepcopy(self.lists)
 
-    def create_store(
-        self, list_id: str, name: str, pending: tuple[str, str] | None = None
-    ) -> tuple[str, str]:
+    def create_store(self, list_id: str, name: str, ids: tuple[str, str]) -> None:
         """Save the store and filter, or finish saving a pending filter."""
-        self.calls.append(("create_store", (list_id, name, pending)))
+        self.calls.append(("create_store", (list_id, name, ids)))
         shopping_list = next(value for value in self.lists if value.id == list_id)
-        if pending is None:
-            store_id, filter_id = "created-store", "created-filter"
-            shopping_list.stores[store_id] = name
-        else:
-            store_id, filter_id = pending
-            assert shopping_list.stores[store_id] == name
-            if filter_id in shopping_list.store_filters:
-                return pending
-        if not self.ignore_new_filter:
+        store_id, filter_id = ids
+        shopping_list.stores.setdefault(store_id, name)
+        if filter_id not in shopping_list.store_filters and not self.ignore_new_filter:
             shopping_list.store_filters[filter_id] = ListStoreFilter(
                 [store_id],
                 includes_unassigned_items=self.filter_includes_unassigned,
                 shows_all_items=self.filter_shows_all,
             )
-        return store_id, filter_id
+        if self.fail_store_response:
+            raise TimeoutError("Store saved before the request timed out")
 
     def update_item_details(
         self,
@@ -268,10 +262,12 @@ async def test_create_store_and_assign_an_item(
         blocking=True,
         return_response=True,
     )
-    assert response[ENTITY] == {"id": "created-store", "name": "Bakery"}
+    _, _, ids = next(args for action, args in action_client.calls if action == "create_store")
+    store_id, filter_id = ids
+    assert response[ENTITY] == {"id": store_id, "name": "Bakery"}
     assert other_list.stores == {"other": "Bakery"}
     assert action_client.lists[0].store_filters == {
-        "created-filter": ListStoreFilter(["created-store"])
+        filter_id: ListStoreFilter([store_id])
     }
     assert hass.states.get(ENTITY).attributes["available_stores"] == [
         "Bakery", "Costco", "Fish Market"
@@ -294,29 +290,33 @@ async def test_invalid_store_name_is_rejected(
     assert not any(op == "create_store" for op, _ in action_client.calls)
 
 
+@pytest.mark.parametrize("timed_out", [False, True])
 async def test_retry_a_partially_created_store(
-    hass: HomeAssistant, action_client: ItemActionsClient
+    hass: HomeAssistant, action_client: ItemActionsClient, timed_out: bool
 ) -> None:
     """Finish the same filter when a previous attempt saved only its store."""
     action_client.ignore_new_filter = True
+    action_client.fail_store_response = timed_out
     with pytest.raises(HomeAssistantError) as exc:
         await _call(hass, "create_store", name="Bakery")
-    assert exc.value.translation_key == "store_creation_unconfirmed"
-    assert action_client.lists[0].stores["created-store"] == "Bakery"
+    assert exc.value.translation_key == (
+        "todo_mutation_failed" if timed_out else "store_creation_unconfirmed"
+    )
+    [first_call] = [args for action, args in action_client.calls if action == "create_store"]
+    store_id, filter_id = first_call[2]
+    assert action_client.lists[0].stores[store_id] == "Bakery"
 
     action_client.ignore_new_filter = False
+    action_client.fail_store_response = False
     await _call(hass, "create_store", name="Bakery")
     assert action_client.lists[0].stores == {
-        "market": "Fish Market", "costco": "Costco", "created-store": "Bakery"
+        "market": "Fish Market", "costco": "Costco", store_id: "Bakery"
     }
     assert action_client.lists[0].store_filters == {
-        "created-filter": ListStoreFilter(["created-store"])
+        filter_id: ListStoreFilter([store_id])
     }
     calls = [args for action, args in action_client.calls if action == "create_store"]
-    assert calls == [
-        ("list-1", "Bakery", None),
-        ("list-1", "Bakery", ("created-store", "created-filter")),
-    ]
+    assert calls == [first_call, first_call]
 
 
 @pytest.mark.parametrize("flag", ["filter_includes_unassigned", "filter_shows_all"])

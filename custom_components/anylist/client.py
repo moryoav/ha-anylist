@@ -341,6 +341,11 @@ def _generate_id() -> str:
     return uuid.uuid4().hex
 
 
+def new_store_ids() -> tuple[str, str]:
+    """Allocate the store and filter IDs before either record is written."""
+    return _generate_id(), _generate_id()
+
+
 def _current_timestamp() -> float:
     """Return seconds since the Unix epoch."""
     return time.time()
@@ -1814,10 +1819,8 @@ class AnyListClient:
         return category
 
     @_serialized
-    def create_store(
-        self, list_id: str, name: str, pending: tuple[str, str] | None = None
-    ) -> tuple[str, str]:
-        """Create a store and filter, or finish a pending store's missing filter."""
+    def create_store(self, list_id: str, name: str, ids: tuple[str, str]) -> None:
+        """Create the store and filter records still missing for the given IDs."""
         if not list_id or not name.strip():
             raise AnyListError("A list and store name are required")
 
@@ -1835,10 +1838,13 @@ class AnyListClient:
 
         stores = _list_store_records(list_data, 9, list_id)
         filters = _list_store_records(list_data, 11, list_id)
+        store_id, filter_id = ids
+        saved_store = stores.get(store_id)
+        if saved_store is not None and _first_string(saved_store, 4) != name:
+            raise AnyListError("The previously created store has a different name")
+
         operations = []
-        if pending is None:
-            store_id = _generate_id()
-            filter_id = _generate_id()
+        if saved_store is None:
             store_index = 1 + max(
                 (_first_int(value, 5) or 0 for value in stores.values()), default=-1
             )
@@ -1857,35 +1863,29 @@ class AnyListClient:
                     updated_store=store,
                 )
             )
-        else:
-            store_id, filter_id = pending
-            if _first_string(stores.get(store_id, {}), 4) != name:
-                raise AnyListNotFoundError("The previously created store was not found")
-            if filter_id in filters:
-                return pending
-
-        filter_index = 1 + max(
-            (_first_int(value, 7) or 0 for value in filters.values()), default=-1
-        )
-        store_filter = (
-            _field_string(1, filter_id)
-            + _field_string(3, list_id)
-            + _field_string(4, f"{name} Items")
-            + _field_string(5, store_id)
-            + _field_bool(6, False)
-            + _field_int32(7, filter_index)
-        )
-        operations.append(
-            _pb_list_operation(
-                handler_id="new-store-filter",
-                user_id=self._user_id,
-                list_id=list_id,
-                operation_class=2,
-                updated_store_filter=store_filter,
+        if filter_id not in filters:
+            filter_index = 1 + max(
+                (_first_int(value, 7) or 0 for value in filters.values()), default=-1
             )
-        )
-        self.post("data/shopping-lists/update-v2", _pb_list_operation_list(operations))
-        return store_id, filter_id
+            store_filter = (
+                _field_string(1, filter_id)
+                + _field_string(3, list_id)
+                + _field_string(4, f"{name} Items")
+                + _field_string(5, store_id)
+                + _field_bool(6, False)
+                + _field_int32(7, filter_index)
+            )
+            operations.append(
+                _pb_list_operation(
+                    handler_id="new-store-filter",
+                    user_id=self._user_id,
+                    list_id=list_id,
+                    operation_class=2,
+                    updated_store_filter=store_filter,
+                )
+            )
+        if operations:
+            self.post("data/shopping-lists/update-v2", _pb_list_operation_list(operations))
 
     @_serialized
     def update_item_details(
