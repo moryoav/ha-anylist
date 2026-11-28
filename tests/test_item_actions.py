@@ -97,7 +97,7 @@ class ItemActionsClient(FakeAnyListClient):
     def uncheck_item(
         self, list_id: str, item_id: str, expected_item_name: str | None = None,
         store_ids: list[str] | None = None, store_names: list[str] | None = None,
-        expected_category: wire.ListCategory | None = None,
+        category_selector: tuple[str | None, str | None, str | None] | None = None,
     ) -> None:
         """Uncheck the server item without modifying older snapshots."""
         super().uncheck_item(list_id, item_id)

@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from .category import normalize_item_name
+from .category_catalog import CategorySelectionError, select_category
 
 try:
     from .const import ANYLIST_LOGIN_TIMEOUT, ANYLIST_REQUEST_TIMEOUT
@@ -54,6 +55,7 @@ _NEW_ITEM_POSITION_VALUES = {NEW_ITEM_POSITION_BOTTOM: 0, NEW_ITEM_POSITION_TOP:
 _USER_SORT_ORDER_ALPHABETICAL = "ALListItemSortOrderAlphabetical"
 
 _T = TypeVar("_T")
+_CategorySelector = tuple[str | None, str | None, str | None]
 _CALL_CONTEXT = threading.local()
 
 
@@ -739,6 +741,18 @@ def _list_store_names(
     }
 
 
+def _find_list_metadata(
+    fields: dict[int, list[tuple[int, Any]]], list_id: str
+) -> dict[int, list[tuple[int, Any]]]:
+    """Find the list's metadata in a merged shopping list response."""
+    for raw in _all_values(fields, 6):
+        if isinstance(raw, bytes):
+            metadata = _parse_fields(raw)
+            if _first_string(metadata, 1) == list_id:
+                return metadata
+    return {}
+
+
 def _check_list_store_selection(
     fields: dict[int, list[tuple[int, Any]]],
     list_id: str,
@@ -746,14 +760,7 @@ def _check_list_store_selection(
     store_names: Sequence[str],
 ) -> None:
     """Require each submitted store name to match its selected ID in this snapshot."""
-    stores = {}
-    for raw in _all_values(fields, 6):
-        if not isinstance(raw, bytes):
-            continue
-        metadata = _parse_fields(raw)
-        if _first_string(metadata, 1) == list_id:
-            stores = _list_store_names(metadata, list_id)
-            break
+    stores = _list_store_names(_find_list_metadata(fields, list_id), list_id)
     matches = [
         [identifier for identifier, name in stores.items() if name == requested]
         for requested in dict.fromkeys(store_names)
@@ -762,6 +769,34 @@ def _check_list_store_selection(
         raise AnyListStoreSelectionChangedError(
             "The selected stores changed before writing the item"
         )
+
+
+def _check_item_category_selection(
+    fields: dict[int, list[tuple[int, Any]]],
+    list_id: str,
+    item: dict[int, list[tuple[int, Any]]],
+    category_selector: _CategorySelector,
+) -> None:
+    """Resolve the submitted category and require its assignment in this snapshot."""
+    _, categories, _, category_sets = _parse_list_category_data(
+        _find_list_metadata(fields, list_id)
+    )
+    catalog = ShoppingList(list_id, "", categories=categories, category_sets=category_sets)
+    name, category_id, category_set_id = category_selector
+    try:
+        expected = select_category(
+            catalog, name=name, category_id=category_id, category_set_id=category_set_id
+        )
+    except CategorySelectionError as err:
+        raise AnyListItemConfirmationError("item_category_unconfirmed") from err
+    if not any(
+        assignment.category_group_id == expected.category_group_id
+        and assignment.category_id == expected.id
+        for raw in _all_values(item, 20)
+        if isinstance(raw, bytes)
+        and (assignment := _parse_item_category_assignment(raw)) is not None
+    ):
+        raise AnyListItemConfirmationError("item_category_unconfirmed")
 
 
 def _parse_shopping_list(data: bytes) -> ShoppingList | None:
@@ -2141,8 +2176,9 @@ class AnyListClient:
         store_ids: Sequence[str] | None = None,
         store_names: Sequence[str] | None = None,
         expected_item_name: str | None = None,
+        category_selector: _CategorySelector | None = None,
     ) -> bytes:
-        """Read the item protobuf and validate any expected names in that snapshot."""
+        """Read the item protobuf and verify the supplied selections in that snapshot."""
         response = self._read_resource("lists", force_refresh=True)
         if response:
             fields = _parse_fields(response)
@@ -2167,6 +2203,8 @@ class AnyListClient:
                         raise AnyListItemNameChangedError(
                             "The item was renamed before the pending update"
                         )
+                    if category_selector is not None:
+                        _check_item_category_selection(fields, list_id, item, category_selector)
                     return raw_item
         raise AnyListNotFoundError("The AnyList item was not found before updating it")
 
@@ -2306,31 +2344,20 @@ class AnyListClient:
         expected_item_name: str | None = None,
         store_ids: Sequence[str] | None = None,
         store_names: Sequence[str] | None = None,
-        expected_category: ListCategory | None = None,
+        category_selector: _CategorySelector | None = None,
     ) -> None:
         """Uncheck a list item after verifying any requested retry details."""
         if any(
             value is not None
-            for value in (expected_item_name, store_ids, store_names, expected_category)
+            for value in (expected_item_name, store_ids, store_names, category_selector)
         ):
             item = _parse_fields(
                 self._find_raw_list_item(
-                    list_id, item_id, store_ids, store_names, expected_item_name
+                    list_id, item_id, store_ids, store_names, expected_item_name, category_selector
                 )
             )
             if store_ids is not None and set(_string_values(item, 16)) != set(store_ids):
                 raise AnyListItemConfirmationError("item_stores_unconfirmed")
-            if expected_category is not None and not (
-                expected_category.list_id == list_id
-                and any(
-                    assignment.category_group_id == expected_category.category_group_id
-                    and assignment.category_id == expected_category.id
-                    for raw in _all_values(item, 20)
-                    if isinstance(raw, bytes)
-                    and (assignment := _parse_item_category_assignment(raw)) is not None
-                )
-            ):
-                raise AnyListItemConfirmationError("item_category_unconfirmed")
         self._set_item_checked(list_id, item_id, False)
 
     def delete_item(self, list_id: str, item_id: str) -> None:

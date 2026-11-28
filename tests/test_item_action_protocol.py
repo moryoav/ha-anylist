@@ -460,18 +460,33 @@ def test_guarded_uncheck_checks_memberships_in_its_fresh_snapshot(
 
 
 @pytest.mark.parametrize(
-    ("assignments", "accepted"),
+    ("selector", "catalog", "assignments", "accepted"),
     [
-        ([("other", "dairy"), ("main", "dairy")], True),
-        ([("other", "dairy")], False),
-        ([("main", "produce")], False),
-        ([], False),
+        ((" dairy ", None, "main"), [("dairy", "Dairy")], [("main", "dairy")], True),
+        ((None, "dairy", "main"), [("dairy", "Renamed")], [("main", "dairy")], True),
+        (
+            ("Dairy", None, "main"),
+            [("dairy", "Former Dairy"), ("replacement", "Dairy")],
+            [("main", "dairy")],
+            False,
+        ),
+        (
+            ("Dairy", None, "main"),
+            [("dairy", "Dairy"), ("duplicate", "Dairy")],
+            [("main", "dairy")],
+            False,
+        ),
+        ((None, "dairy", "main"), [("produce", "Produce")], [("main", "dairy")], False),
+        ((None, "dairy", "removed"), [("dairy", "Dairy")], [("main", "dairy")], False),
+        ((None, "dairy", "main"), [("dairy", "Dairy")], [("other", "dairy")], False),
+        ((None, "dairy", "main"), [("dairy", "Dairy")], [("main", "produce")], False),
+        ((None, "dairy", "main"), [("dairy", "Dairy")], [], False),
     ],
 )
 def test_guarded_uncheck_checks_exact_category_in_its_fresh_snapshot(
-    assignments, accepted
+    selector, catalog, assignments, accepted
 ) -> None:
-    """Require the expected category identity in its own category set."""
+    """Resolve the original category selector using the same snapshot as the item."""
     client = _client()
     item = api._pb_list_item(
         item_id="item-1", list_id="list-1", name="Bread", user_id="user-1", checked=True,
@@ -480,15 +495,21 @@ def test_guarded_uncheck_checks_exact_category_in_its_fresh_snapshot(
             for index, (group, identifier) in enumerate(assignments)
         ],
     )
-    reads, posts = _capture_uncheck(client, item)
-    expected = api.ListCategory("dairy", "list-1", "main", "Dairy", "dairy")
+    group = api._field_string(1, "main") + b"".join(
+        api._field_message(5, api._field_string(1, identifier) + api._field_string(5, name))
+        for identifier, name in catalog
+    )
+    metadata = api._field_message(
+        6, api._field_string(1, "list-1") + api._field_message(7, api._field_message(1, group))
+    )
+    reads, posts = _capture_uncheck(client, item, metadata)
     if accepted:
-        client.uncheck_item("list-1", "item-1", expected_category=expected)
+        client.uncheck_item("list-1", "item-1", category_selector=selector)
         [(endpoint, _)] = posts
         assert endpoint == "data/shopping-lists/update"
     else:
         with pytest.raises(api.AnyListItemConfirmationError) as exc:
-            client.uncheck_item("list-1", "item-1", expected_category=expected)
+            client.uncheck_item("list-1", "item-1", category_selector=selector)
         assert exc.value.reason == "item_category_unconfirmed"
         assert posts == []
     assert reads == [("lists", True)]

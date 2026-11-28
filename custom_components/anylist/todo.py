@@ -407,7 +407,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                         if saved.is_checked:
                             await self._async_uncheck_reused_item(
                                 item_id, store_ids, stores, name=name,
-                                creation_key=creation_key, expected_category=selected,
+                                creation_key=creation_key,
+                                category_selector=(category, category_id, category_set_id)
+                                if selected is not None else None,
                             )
                             self._confirm_item_category(item_id, category, category_id, category_set_id)
                         await sync_store.async_finish_pending_creation(creation_key)
@@ -920,7 +922,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             await self._async_uncheck_reused_item(
                 existing_item.uid, store_ids, store_names,
                 name=item.summary, creation_key=creation_key,
-                expected_category=selected,
+                category_selector=(category, category_id, category_set_id)
+                if selected is not None else None,
             )
             if creation_key is not None and existing_item.uid is not None:
                 self._confirm_item_category(existing_item.uid, category, category_id, category_set_id)
@@ -1017,10 +1020,11 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
 
     async def _async_uncheck_reused_item(
         self, item_id: str | None, store_ids: list[str] | None, store_names: list[str] | None, *,
-        name: str, creation_key: str | None, expected_category: ListCategory | None,
+        name: str, creation_key: str | None,
+        category_selector: tuple[str | None, str | None, str | None] | None,
     ) -> None:
         """Make a reused item active and confirm it for store-aware actions."""
-        retry_args = (name, store_ids, store_names, expected_category) if creation_key is not None else ()
+        retry_args = (name, store_ids, store_names, category_selector) if creation_key is not None else ()
         await self._async_call_client(
             "uncheck reused todo item", self._client.uncheck_item, self._list_id, item_id,
             *retry_args, rename_retry_key=creation_key,

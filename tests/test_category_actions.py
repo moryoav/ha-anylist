@@ -137,7 +137,7 @@ class CategoryClient(FakeAnyListClient):
 
     def uncheck_item(
         self, list_id, item_id, expected_item_name=None, store_ids=None, store_names=None,
-        expected_category=None,
+        category_selector=None,
     ):
         """Reuse a checked item without replacing its category assignments."""
         super().uncheck_item(list_id, item_id)
@@ -533,6 +533,63 @@ async def test_checked_reuse_rejects_rebound_category_before_uncheck(hass, categ
         await call(hass, "add_item", **data)
     assert exc.value.translation_key == "item_category_unconfirmed"
     assert item.is_checked
+
+    await call(hass, "add_item", **data)
+    assert shopping_list.items == [item]
+    assert not item.is_checked
+    assert any(
+        assignment.category_group_id == "set-a" and assignment.category_id == "other-a"
+        for assignment in item.category_assignments
+    )
+
+
+async def test_checked_reuse_checks_category_selector_on_client_read(hass, category_client):
+    """Leave the item checked when the final client read sees a rebound category."""
+    shopping_list = category_client.lists[0]
+    shopping_list.stores["costco"] = "Costco"
+    [item] = shopping_list.items
+    client = api.AnyListClient(
+        access_token="access", refresh_token="refresh", user_id="user-1",
+        is_premium_user=True, client_identifier="client-1",
+    )
+
+    def read_lists(resource, *, force_refresh=False):
+        """Expose the new category identity only in the guarded read."""
+        assert resource == "lists" and force_refresh
+        shopping_list.categories[1].name = "Former Workshop Supplies"
+        shopping_list.categories[2].name = "Workshop Supplies"
+        list_id = api._field_string(1, shopping_list.id)
+        group = api._field_string(1, "set-a") + api._field_string(3, shopping_list.id)
+        group += b"".join(
+            api._field_message(
+                5, api._field_string(1, category.id) + api._field_string(5, category.name)
+            )
+            for category in shopping_list.categories if category.category_group_id == "set-a"
+        )
+        metadata = list_id + api._field_message(7, api._field_message(1, group))
+        metadata += api._field_message(
+            9, api._field_string(1, "costco") + api._field_string(4, "Costco")
+        )
+        raw_item = api._field_string(1, item.id) + api._field_string(4, item.name)
+        raw_item += api._field_string(16, "costco") + b"".join(
+            api._field_message(20, api._pb_list_item_category_assignment(assignment))
+            for assignment in item.category_assignments
+        )
+        return api._field_message(1, list_id + api._field_message(4, raw_item)) + (
+            api._field_message(6, metadata)
+        )
+
+    data = {"name": "Original", "category": "Workshop Supplies", "stores": ["Costco"]}
+    with (
+        patch.object(client, "_read_resource", side_effect=read_lists),
+        patch.object(client, "post") as post,
+        patch.object(category_client, "uncheck_item", side_effect=client.uncheck_item),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await call(hass, "add_item", **data)
+    assert exc.value.translation_key == "item_category_unconfirmed"
+    assert item.is_checked
+    post.assert_not_called()
 
     await call(hass, "add_item", **data)
     assert shopping_list.items == [item]
