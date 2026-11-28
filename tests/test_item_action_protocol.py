@@ -127,7 +127,12 @@ def test_create_store_appends_store_and_filter_in_one_request() -> None:
             11, api._field_string(1, "old-filter") + api._field_int32(7, 5)
         )
     )
-    client._read_resource = lambda name: api._field_message(6, list_data)
+    def read_lists(name: str, *, force_refresh: bool = False) -> bytes:
+        """Make the new positions available only on a revalidated snapshot."""
+        assert name == "lists"
+        return api._field_message(6, list_data) if force_refresh else b""
+
+    client._read_resource = read_lists
     posts = []
     client.post = lambda endpoint, payload: posts.append((endpoint, payload))
 
@@ -169,7 +174,7 @@ def test_store_creation_retry_only_sends_the_missing_filter(filter_exists: bool)
     )
     if filter_exists:
         list_data += api._field_message(11, api._field_string(1, "market-filter"))
-    client._read_resource = lambda name: api._field_message(6, list_data)
+    client._read_resource = lambda name, **kwargs: api._field_message(6, list_data)
     posts = []
     client.post = lambda endpoint, payload: posts.append((endpoint, payload))
     pending = ("market", "market-filter")

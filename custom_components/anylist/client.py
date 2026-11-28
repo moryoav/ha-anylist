@@ -1830,9 +1830,8 @@ class AnyListClient:
         if not list_id or not name.strip():
             raise AnyListError("A list and store name are required")
 
-        # The action refreshes the list before calling this method. Reuse its
-        # merged metadata to append to each separate ordering.
-        lists = _parse_fields(self._read_resource("lists"))
+        # Revalidate under the account lock before computing either position.
+        lists = _parse_fields(self._read_resource("lists", force_refresh=True))
         list_data = {}
         for raw in _all_values(lists, 6):
             if not isinstance(raw, bytes):
