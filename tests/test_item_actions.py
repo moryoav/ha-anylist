@@ -40,18 +40,27 @@ class ItemActionsClient(FakeAnyListClient):
             raise RuntimeError("offline")
         return deepcopy(self.lists)
 
-    def create_store(self, list_id: str, name: str) -> tuple[str, str]:
-        """Save a new store and its filter in only the selected list."""
-        self.calls.append(("create_store", (list_id, name)))
+    def create_store(
+        self, list_id: str, name: str, pending: tuple[str, str] | None = None
+    ) -> tuple[str, str]:
+        """Save the store and filter, or finish saving a pending filter."""
+        self.calls.append(("create_store", (list_id, name, pending)))
         shopping_list = next(value for value in self.lists if value.id == list_id)
-        shopping_list.stores["created-store"] = name
+        if pending is None:
+            store_id, filter_id = "created-store", "created-filter"
+            shopping_list.stores[store_id] = name
+        else:
+            store_id, filter_id = pending
+            assert shopping_list.stores[store_id] == name
+            if filter_id in shopping_list.store_filters:
+                return pending
         if not self.ignore_new_filter:
-            shopping_list.store_filters["created-filter"] = ListStoreFilter(
-                ["created-store"],
+            shopping_list.store_filters[filter_id] = ListStoreFilter(
+                [store_id],
                 includes_unassigned_items=self.filter_includes_unassigned,
                 shows_all_items=self.filter_shows_all,
             )
-        return "created-store", "created-filter"
+        return store_id, filter_id
 
     def update_item_details(
         self,
@@ -285,15 +294,29 @@ async def test_invalid_store_name_is_rejected(
     assert not any(op == "create_store" for op, _ in action_client.calls)
 
 
-async def test_create_store_confirms_the_filter(
+async def test_retry_a_partially_created_store(
     hass: HomeAssistant, action_client: ItemActionsClient
 ) -> None:
-    """Report a partial write when the server saves only the store record."""
+    """Finish the same filter when a previous attempt saved only its store."""
     action_client.ignore_new_filter = True
     with pytest.raises(HomeAssistantError) as exc:
         await _call(hass, "create_store", name="Bakery")
     assert exc.value.translation_key == "store_creation_unconfirmed"
     assert action_client.lists[0].stores["created-store"] == "Bakery"
+
+    action_client.ignore_new_filter = False
+    await _call(hass, "create_store", name="Bakery")
+    assert action_client.lists[0].stores == {
+        "market": "Fish Market", "costco": "Costco", "created-store": "Bakery"
+    }
+    assert action_client.lists[0].store_filters == {
+        "created-filter": ListStoreFilter(["created-store"])
+    }
+    calls = [args for action, args in action_client.calls if action == "create_store"]
+    assert calls == [
+        ("list-1", "Bakery", None),
+        ("list-1", "Bakery", ("created-store", "created-filter")),
+    ]
 
 
 @pytest.mark.parametrize("flag", ["filter_includes_unassigned", "filter_shows_all"])

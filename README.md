@@ -219,6 +219,9 @@ The action refreshes the list and confirms both records before returning. With
 an optional response variable, it returns the store's `id` and `name` under
 the target entity ID.
 
+If AnyList saves the store without its filter, run the action again with the
+same name before reloading the integration to finish creating the filter.
+
 In Home Assistant, find the list's store names in the `available_stores`
 attribute of its to-do entity under **Developer tools → States**. Each item in
 `items_by_category` has a `stores` list of its assigned names.

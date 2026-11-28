@@ -120,6 +120,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         super().__init__(coordinator, client, shopping_list, config_entry)
         self._attr_unique_id = f"anylist_{shopping_list.id}"
         self._item_action_lock = asyncio.Lock()
+        self._pending_store_creations: dict[str, tuple[str, str]] = {}
 
     @property
     def supported_features(self) -> TodoListEntityFeature:
@@ -438,7 +439,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             return match
 
     async def async_create_store(self, name: str) -> dict[str, str]:
-        """Create a list-local store and confirm its filter before returning."""
+        """Create and verify a store and filter, reusing IDs on a partial retry."""
         name = name.strip()
         if not name:
             raise ServiceValidationError(
@@ -447,22 +448,32 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         normalized = normalize_item_name(name)
         async with self._item_action_lock:
             await self._async_refresh_list()
-            if any(
+            stores = self.shopping_list.stores
+            pending = self._pending_store_creations.get(name)
+            if pending is not None and stores.get(pending[0]) != name:
+                self._pending_store_creations.pop(name)
+                pending = None
+            if pending is None and any(
                 normalize_item_name(existing) == normalized
-                for existing in self.shopping_list.stores.values()
+                for existing in stores.values()
             ):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="store_already_exists"
                 )
-            store_id, filter_id = await self._async_call_client(
-                "create store", self._client.create_store, self._list_id, name
+            created = await self._async_call_client(
+                "create store", self._client.create_store, self._list_id, name, pending
             )
+            self._pending_store_creations[name] = created
+            store_id, filter_id = created
             await self._async_refresh_list()
             shopping_list = self.shopping_list
-            if (
-                shopping_list.stores.get(store_id) != name
-                or shopping_list.store_filters.get(filter_id) != ListStoreFilter([store_id])
-            ):
+            store_saved = shopping_list.stores.get(store_id) == name
+            filter_saved = (
+                shopping_list.store_filters.get(filter_id) == ListStoreFilter([store_id])
+            )
+            if not store_saved or filter_saved:
+                self._pending_store_creations.pop(name)
+            if not (store_saved and filter_saved):
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
                     translation_key="store_creation_unconfirmed",

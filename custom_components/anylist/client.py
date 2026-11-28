@@ -1814,8 +1814,10 @@ class AnyListClient:
         return category
 
     @_serialized
-    def create_store(self, list_id: str, name: str) -> tuple[str, str]:
-        """Create a store and its matching filter. Return both AnyList IDs."""
+    def create_store(
+        self, list_id: str, name: str, pending: tuple[str, str] | None = None
+    ) -> tuple[str, str]:
+        """Create a store and filter, or finish a pending store's missing filter."""
         if not list_id or not name.strip():
             raise AnyListError("A list and store name are required")
 
@@ -1833,19 +1835,37 @@ class AnyListClient:
 
         stores = _list_store_records(list_data, 9, list_id)
         filters = _list_store_records(list_data, 11, list_id)
-        store_index = 1 + max(
-            (_first_int(value, 5) or 0 for value in stores.values()), default=-1
-        )
+        operations = []
+        if pending is None:
+            store_id = _generate_id()
+            filter_id = _generate_id()
+            store_index = 1 + max(
+                (_first_int(value, 5) or 0 for value in stores.values()), default=-1
+            )
+            store = (
+                _field_string(1, store_id)
+                + _field_string(3, list_id)
+                + _field_string(4, name)
+                + _field_int32(5, store_index)
+            )
+            operations.append(
+                _pb_list_operation(
+                    handler_id="new-store",
+                    user_id=self._user_id,
+                    list_id=list_id,
+                    operation_class=1,
+                    updated_store=store,
+                )
+            )
+        else:
+            store_id, filter_id = pending
+            if _first_string(stores.get(store_id, {}), 4) != name:
+                raise AnyListNotFoundError("The previously created store was not found")
+            if filter_id in filters:
+                return pending
+
         filter_index = 1 + max(
             (_first_int(value, 7) or 0 for value in filters.values()), default=-1
-        )
-        store_id = _generate_id()
-        filter_id = _generate_id()
-        store = (
-            _field_string(1, store_id)
-            + _field_string(3, list_id)
-            + _field_string(4, name)
-            + _field_int32(5, store_index)
         )
         store_filter = (
             _field_string(1, filter_id)
@@ -1855,22 +1875,15 @@ class AnyListClient:
             + _field_bool(6, False)
             + _field_int32(7, filter_index)
         )
-        operations = [
-            _pb_list_operation(
-                handler_id="new-store",
-                user_id=self._user_id,
-                list_id=list_id,
-                operation_class=1,
-                updated_store=store,
-            ),
+        operations.append(
             _pb_list_operation(
                 handler_id="new-store-filter",
                 user_id=self._user_id,
                 list_id=list_id,
                 operation_class=2,
                 updated_store_filter=store_filter,
-            ),
-        ]
+            )
+        )
         self.post("data/shopping-lists/update-v2", _pb_list_operation_list(operations))
         return store_id, filter_id
 

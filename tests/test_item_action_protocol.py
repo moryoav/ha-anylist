@@ -158,6 +158,38 @@ def test_create_store_appends_store_and_filter_in_one_request() -> None:
     assert api._first_int(store_filter, 7) == 6
 
 
+@pytest.mark.parametrize("filter_exists", [False, True])
+def test_store_creation_retry_only_sends_the_missing_filter(filter_exists: bool) -> None:
+    """Use the original IDs and avoid writes when both records already exist."""
+    client = _client()
+    list_data = api._field_string(1, "list-1") + api._field_message(
+        9, api._field_string(1, "market") + api._field_string(4, "Fish Market")
+    )
+    if filter_exists:
+        list_data += api._field_message(11, api._field_string(1, "market-filter"))
+    client._read_resource = lambda name: api._field_message(6, list_data)
+    posts = []
+    client.post = lambda endpoint, payload: posts.append((endpoint, payload))
+    pending = ("market", "market-filter")
+    with pytest.raises(api.AnyListNotFoundError):
+        client.create_store("list-1", "Another Store", pending)
+    assert posts == []
+    assert client.create_store("list-1", "Fish Market", pending) == pending
+    if filter_exists:
+        assert posts == []
+        return
+    [(endpoint, payload)] = posts
+    assert endpoint == "data/shopping-lists/update-v2"
+    [raw] = api._all_values(api._parse_fields(payload), 1)
+    operation = api._parse_fields(raw)
+    metadata = api._parse_fields(api._first_value(operation, 1))
+    assert api._first_string(metadata, 2) == "new-store-filter"
+    assert 10 not in operation
+    store_filter = api._parse_fields(api._first_value(operation, 13))
+    assert api._first_string(store_filter, 1) == "market-filter"
+    assert api._first_string(store_filter, 5) == "market"
+
+
 @pytest.mark.parametrize(
     ("requested", "expected"),
     [
