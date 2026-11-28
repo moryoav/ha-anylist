@@ -14,6 +14,7 @@
   removed, including stores renamed during creation.
 - Accept a single store name in item actions.
 - Save creation completion across restarts if removing the retry record fails.
+- Report completed AnyList changes if Home Assistant storage becomes unreadable.
 - Recheck store names before writing to catch duplicates added on another device.
 - Validate explicit categories before resuming store-aware item additions.
 

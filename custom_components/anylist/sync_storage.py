@@ -160,17 +160,22 @@ class AnyListSyncStore:
 
     async def async_finish_pending_creation(self, key: str) -> None:
         """Remove a confirmed attempt or mark it complete for future processes."""
-        async with self._creation_lock:
-            records = await self._async_load_pending_creations()
-            record = records.pop(key, None)
-            if record is None or await self._async_write_pending_creations(records):
-                return
-            records[key] = {**record, "completed": True}
-            if not await self._async_write_pending_creations(records):
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN,
-                    translation_key="creation_completion_save_failed",
-                )
+        storage_error = None
+        try:
+            async with self._creation_lock:
+                records = await self._async_load_pending_creations()
+                record = records.pop(key, None)
+                if record is None or await self._async_write_pending_creations(records):
+                    return
+                records[key] = {**record, "completed": True}
+                if await self._async_write_pending_creations(records):
+                    return
+        except (HomeAssistantError, OSError) as err:
+            storage_error = err
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="creation_completion_save_failed",
+        ) from storage_error
 
     async def async_remove_pending_creations(self) -> None:
         """Remove unfinished creations when the user removes the integration."""

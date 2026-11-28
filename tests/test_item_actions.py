@@ -363,22 +363,35 @@ async def test_confirmed_creation_succeeds_when_retry_cleanup_fails(
         assert list(shopping_list.stores.values()).count("Bakery") == 1
 
 
-async def test_failed_completion_save_reports_the_already_saved_item(
-    hass: HomeAssistant, action_client: ItemActionsClient
+@pytest.mark.parametrize("failure", ["write", "read"])
+async def test_completion_storage_error_reports_the_already_saved_item(
+    hass: HomeAssistant, action_client: ItemActionsClient, failure: str
 ) -> None:
     """Report lost local completion and keep the confirmed item retryable."""
     [entry] = hass.config_entries.async_entries(DOMAIN)
     storage = entry.runtime_data.sync_store._pending_creations
     original_save = storage.async_save
+    original_load = storage.async_load
+    shopping_list = action_client.lists[0]
 
     async def fail_after_reservation(records: dict[str, Any]) -> None:
         """Allow the initial identity write and fail both ways of finishing it."""
         if not await storage.async_load():
             await original_save(records)
 
+    async def fail_after_creation() -> Any:
+        """Let the remote creation succeed, then fail the completion load."""
+        if len(shopping_list.items) > 1:
+            raise OSError("Storage became unreadable")
+        return await original_load()
+
+    method, failing = (
+        ("async_save", fail_after_reservation) if failure == "write"
+        else ("async_load", fail_after_creation)
+    )
     request = {"name": "Salmon", "stores": ["Costco"]}
     with (
-        patch.object(storage, "async_save", side_effect=fail_after_reservation),
+        patch.object(storage, method, side_effect=failing),
         pytest.raises(HomeAssistantError) as exc,
     ):
         await _call(hass, "add_item", **request)
