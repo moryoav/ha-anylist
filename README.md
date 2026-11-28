@@ -224,8 +224,8 @@ action again with the same name. The retry works after a Home Assistant reload,
 ignores capitalization, and creates any records AnyList did not save.
 
 In Home Assistant, find the list's store names in the `available_stores`
-attribute of its to-do entity under **Developer tools → States**. Each item in
-`items_by_category` has a `stores` list of its assigned names.
+attribute of its to-do entity under **Developer tools → States**. Items in
+`items_by_category` include a `stores` list when they have store assignments.
 
 Pass the exact names from `available_stores` to `anylist.add_item` or
 `anylist.update_item`. Include all the stores you want assigned to the item.

@@ -496,25 +496,25 @@ async def test_todo_entity_groups_items_by_native_categories(
         {
             "name": "Dairy",
             "items": [
-                {"uid": "item-1", "name": "Milk", "status": "needs_action", "stores": []},
+                {"uid": "item-1", "name": "Milk", "status": "needs_action"},
             ],
         },
         {
             "name": "Produce",
             "items": [
-                {"uid": "item-2", "name": "Apples", "status": "completed", "stores": []},
+                {"uid": "item-2", "name": "Apples", "status": "completed"},
             ],
         },
         {
             "name": "Bakery",
             "items": [
-                {"uid": "item-3", "name": "Bread", "status": "needs_action", "stores": []},
+                {"uid": "item-3", "name": "Bread", "status": "needs_action"},
             ],
         },
         {
             "name": "Uncategorized",
             "items": [
-                {"uid": "item-4", "name": "Foil", "status": "needs_action", "stores": []},
+                {"uid": "item-4", "name": "Foil", "status": "needs_action"},
             ],
         },
     ]

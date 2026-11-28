@@ -204,24 +204,23 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     if category_name not in group_order:
                         group_order.append(category_name)
 
-                groups[category_name].append(
-                    {
-                        "uid": str(
-                            getattr(item, "id", None)
-                            or getattr(item, "uid", None)
-                            or display_name
-                        ),
-                        "name": display_name,
-                        "status": status,
-                        "stores": sorted(
-                            {
-                                stores[store_id]
-                                for store_id in getattr(item, "store_ids", ())
-                                if store_id in stores
-                            }
-                        ),
-                    }
-                )
+                item_state: dict[str, Any] = {
+                    "uid": str(
+                        getattr(item, "id", None)
+                        or getattr(item, "uid", None)
+                        or display_name
+                    ),
+                    "name": display_name,
+                    "status": status,
+                }
+                store_names = {
+                    stores[store_id]
+                    for store_id in getattr(item, "store_ids", ())
+                    if store_id in stores
+                }
+                if store_names:
+                    item_state["stores"] = sorted(store_names)
+                groups[category_name].append(item_state)
 
             if "Uncategorized" in group_order:
                 group_order = [

@@ -55,7 +55,6 @@ def test_inline_custom_category(
         "items": [{
             "uid": "item-1", "name": "Category test",
             "status": "completed" if is_checked else "needs_action",
-            "stores": [],
         }],
     }]
     assert set(attrs) == {
@@ -241,9 +240,7 @@ def test_parsed_custom_category_is_grouped(
     assert entity.extra_state_attributes["items_by_category"] == [
         {
             "name": "Dairy",
-            "items": [
-                {"uid": "item-2", "name": "Milk", "status": "needs_action", "stores": []}
-            ],
+            "items": [{"uid": "item-2", "name": "Milk", "status": "needs_action"}],
         },
         {
             "name": "Tech",
@@ -252,7 +249,6 @@ def test_parsed_custom_category_is_grouped(
                     "uid": "item-1",
                     "name": "Category test",
                     "status": "completed" if is_checked else "needs_action",
-                    "stores": [],
                 }
             ],
         },

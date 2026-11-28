@@ -172,7 +172,7 @@ def _stores(hass: HomeAssistant, item_id: str) -> list[str]:
     """Read the item store names published in the to-do entity's state."""
     groups = hass.states.get(ENTITY).attributes["items_by_category"]
     return next(
-        item["stores"]
+        item.get("stores", [])
         for group in groups
         for item in group["items"]
         if item["uid"] == item_id
