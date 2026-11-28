@@ -833,6 +833,38 @@ async def test_create_store_rejects_a_filter_that_shows_other_items(
     assert exc.value.translation_key == "store_creation_unconfirmed"
 
 
+@pytest.mark.parametrize("edit", ["expanded", "replaced"])
+async def test_retry_distinguishes_filter_edits_from_a_failed_readback(
+    hass: HomeAssistant, action_client: ItemActionsClient, edit: str
+) -> None:
+    """Keep a failed readback unconfirmed until the filter is edited or replaced."""
+    action_client.filter_includes_unassigned = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_creation_unconfirmed"
+    shopping_list = action_client.lists[0]
+    [(filter_id, failed_filter)] = shopping_list.store_filters.items()
+    await _reload_client(hass, action_client)
+
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_creation_unconfirmed"
+    assert shopping_list.store_filters == {filter_id: failed_filter}
+
+    if edit == "replaced":
+        shopping_list.store_filters.pop(filter_id)
+        filter_id = "replacement"
+        edited_filter = failed_filter
+    else:
+        edited_filter = ListStoreFilter(
+            [*failed_filter.store_ids, "costco"], includes_unassigned_items=True
+        )
+    shopping_list.store_filters[filter_id] = edited_filter
+    await _call(hass, "create_store", name="Bakery")
+    assert shopping_list.store_filters == {filter_id: edited_filter}
+    assert [op for op, _ in action_client.calls].count("create_store") == 1
+
+
 async def test_replace_and_clear_stores(
     hass: HomeAssistant, action_client: ItemActionsClient
 ) -> None:

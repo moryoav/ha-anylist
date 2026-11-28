@@ -562,10 +562,19 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     translation_domain=DOMAIN, translation_key="store_already_exists"
                 )
             if stores.get(store_id) == saved_name:
-                if any(
-                    store_id in store_filter.store_ids and not store_filter.shows_all_items
-                    for store_filter in filters.values()
-                ):
+                matching_filters = [
+                    (identifier, store_filter) for identifier, store_filter in filters.items()
+                    if store_id in store_filter.store_ids and not store_filter.shows_all_items
+                ]
+                if matching_filters:
+                    unconfirmed_key = pending.get("unconfirmed_filter_key") if pending else None
+                    if not any(
+                        identifier != filter_id or self._store_filter_key(store_filter) != unconfirmed_key
+                        for identifier, store_filter in matching_filters
+                    ):
+                        raise HomeAssistantError(
+                            translation_domain=DOMAIN, translation_key="store_creation_unconfirmed"
+                        )
                     await sync_store.async_finish_pending_creation(creation_key)
                     return {"id": store_id, "name": saved_name}
                 if filter_id in filters:
@@ -596,9 +605,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             await self._async_refresh_list()
             shopping_list = self.shopping_list
             store_saved = shopping_list.stores.get(store_id) == saved_name
-            filter_saved = (
-                shopping_list.store_filters.get(filter_id) == ListStoreFilter([store_id])
-            )
+            saved_filter = shopping_list.store_filters.get(filter_id)
+            filter_saved = saved_filter == ListStoreFilter([store_id])
             if not (store_saved and filter_saved):
                 await sync_store.async_set_pending_creation(
                     creation_key,
@@ -606,9 +614,13 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     observed_ids=tuple(
                         identifier for identifier, present in (
                             (store_id, store_id in shopping_list.stores),
-                            (filter_id, filter_id in shopping_list.store_filters),
+                            (filter_id, saved_filter is not None),
                         )
                         if present
+                    ),
+                    unconfirmed_filter_key=(
+                        self._store_filter_key(saved_filter)
+                        if saved_filter is not None and not filter_saved else None
                     ),
                 )
                 raise HomeAssistantError(
@@ -617,6 +629,13 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 )
             await sync_store.async_finish_pending_creation(creation_key)
             return {"id": store_id, "name": saved_name}
+
+    def _store_filter_key(self, store_filter: ListStoreFilter) -> str:
+        """Identify a filter's membership settings to distinguish later edits."""
+        return self._creation_key(
+            "store_filter", sorted(store_filter.store_ids),
+            store_filter.includes_unassigned_items, store_filter.shows_all_items,
+        )
 
     async def async_update_item(
         self,

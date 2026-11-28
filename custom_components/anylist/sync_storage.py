@@ -33,6 +33,7 @@ class PendingCreation(TypedDict):
     expires_at: float
     observed_ids: list[str]
     completed: NotRequired[bool]
+    unconfirmed_filter_key: NotRequired[str]
 
 
 class AnyListSyncStore:
@@ -80,6 +81,8 @@ class AnyListSyncStore:
                     expires_at=saved.get("expires_at", default_expiry),
                     observed_ids=saved.get("observed_ids", []),
                 )
+                if "unconfirmed_filter_key" in saved:
+                    record["unconfirmed_filter_key"] = saved["unconfirmed_filter_key"]
             if record["expires_at"] > now:
                 active[key] = record
         if active != records:
@@ -128,6 +131,7 @@ class AnyListSyncStore:
         *,
         aliases: tuple[str, ...] = (),
         observed_ids: tuple[str, ...] = (),
+        unconfirmed_filter_key: str | None = None,
     ) -> None:
         """Save a creation's identity and confirmed IDs, or clear the attempt."""
         async with self._creation_lock:
@@ -146,6 +150,10 @@ class AnyListSyncStore:
                     record["observed_ids"] = sorted(
                         {*previous["observed_ids"], *observed_ids}
                     )
+                    if unconfirmed_filter_key is None:
+                        unconfirmed_filter_key = previous.get("unconfirmed_filter_key")
+                if unconfirmed_filter_key is not None:
+                    record["unconfirmed_filter_key"] = unconfirmed_filter_key
             if previous == record:
                 return
             if record is None:
