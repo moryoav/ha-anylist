@@ -205,6 +205,9 @@
     "item_retry_ambiguous": {
       "message": "More than one unfinished AnyList item addition matches this request."
     },
+    "item_retry_name_changed": {
+      "message": "The item saved by the previous attempt has a different name now. Repeat the action to add or reuse an item with the requested name."
+    },
     "todo_item_not_found": {
       "message": "The item was not found in this AnyList shopping list."
     },

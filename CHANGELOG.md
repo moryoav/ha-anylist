@@ -7,6 +7,7 @@
   assignments on the list's to-do entity.
 - Create a store and its matching AnyList filter with `anylist.create_store`.
 - Reuse matching checked items when retrying an add that did not save the item.
+- Report a conflict when a pending item add targets an item renamed in AnyList.
 - Preserve valid filter edits on `create_store` retries and keep failed
   filter readbacks unconfirmed until the filter changes.
 - Refresh the store and filter catalog after loading a pending creation.

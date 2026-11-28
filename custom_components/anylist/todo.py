@@ -392,6 +392,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                             raise ServiceValidationError(
                                 translation_domain=DOMAIN, translation_key="todo_item_not_found"
                             )
+                        await self._async_check_retry_item_name(saved, name, creation_key)
                         self._check_store_selection(stores, store_ids)
                         selected = self._resolve_item_category(category, category_id, category_set_id)
                         category_change = (
@@ -404,6 +405,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                                 saved, None, None, category_change, store_ids
                             )
                             await self._async_refresh_after_mutation(item_id, store_ids)
+                            saved = next(item for item in self.shopping_list.items if item.id == item_id)
+                            await self._async_check_retry_item_name(saved, name, creation_key)
                             selected = self._resolve_item_category(category, category_id, category_set_id)
                             if selected is not None and not any(
                                 item.id == item_id and self._item_has_category(item, selected)
@@ -412,10 +415,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                                 raise HomeAssistantError(
                                     translation_domain=DOMAIN, translation_key="item_category_unconfirmed"
                                 )
-                        if any(
-                            item.id == item_id and item.is_checked
-                            for item in self.shopping_list.items
-                        ):
+                        if saved.is_checked:
                             await self._async_uncheck_reused_item(item_id, store_ids)
                         await sync_store.async_finish_pending_creation(creation_key)
                         return
@@ -447,6 +447,17 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 creation_key=creation_key,
                 creation_aliases=creation_aliases,
                 item_id=item_id,
+            )
+
+    async def _async_check_retry_item_name(
+        self, saved: ListItem, requested_name: str, creation_key: str
+    ) -> None:
+        """Retire a retry when its saved item no longer matches the requested name."""
+        if saved.name.lower() != requested_name.lower():
+            sync_store = self._config_entry.runtime_data.sync_store
+            await sync_store.async_set_pending_creation(creation_key, None)
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="item_retry_name_changed"
             )
 
     def _creation_key(self, *parts: Any) -> str:

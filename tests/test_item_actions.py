@@ -635,6 +635,43 @@ async def test_retry_replaces_an_item_deleted_after_readback(
     assert added.store_ids == ["market"]
 
 
+async def test_retry_rejects_a_renamed_item(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Retire the old retry while preserving a renamed item's stores and status."""
+    request = {"name": "Salmon", "stores": ["Fish Market"]}
+    original_add = action_client.add_item_with_details
+
+    def add_without_stores(*args: Any) -> Any:
+        """Save an item without the requested membership."""
+        item = original_add(*args)
+        item.store_ids = []
+        return item
+
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=add_without_stores),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "item_stores_unconfirmed"
+
+    shopping_list = action_client.lists[0]
+    renamed = shopping_list.items[-1]
+    renamed.name = "Chicken"
+    renamed.is_checked = True
+    await _reload_client(hass, action_client)
+
+    with pytest.raises(ServiceValidationError) as exc:
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "item_retry_name_changed"
+    assert (renamed.name, renamed.is_checked, renamed.store_ids) == ("Chicken", True, [])
+
+    await _call(hass, "add_item", **request)
+    added = shopping_list.items[-1]
+    assert added.id != renamed.id
+    assert (added.name, added.is_checked, added.store_ids) == ("Salmon", False, ["market"])
+
+
 async def test_retry_detects_deletion_during_pending_save(
     hass: HomeAssistant, action_client: ItemActionsClient
 ) -> None:
