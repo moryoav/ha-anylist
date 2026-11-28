@@ -170,10 +170,10 @@
       "message": "Supply at least one of quantity, notes, category, category_id, or stores."
     },
     "store_not_found": {
-      "message": "Store '{name}' was not found in this list. Use an exact name from available_stores."
+      "message": "Store {name} was not found in this list. Use an exact name from available_stores."
     },
     "store_ambiguous": {
-      "message": "More than one store in this list is named '{name}'. Give the stores distinct names in AnyList."
+      "message": "More than one store in this list is named {name}. Give the stores distinct names in AnyList."
     },
     "item_stores_unconfirmed": {
       "message": "The requested stores could not be confirmed after refreshing AnyList. Check the item before trying again."
