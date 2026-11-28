@@ -546,11 +546,14 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     translation_domain=DOMAIN, translation_key="store_already_exists"
                 )
             if stores.get(store_id) == saved_name:
-                if any(store_id in store_filter.store_ids for store_filter in filters.values()):
+                if any(
+                    store_id in store_filter.store_ids and not store_filter.shows_all_items
+                    for store_filter in filters.values()
+                ):
                     await sync_store.async_finish_pending_creation(creation_key)
                     return {"id": store_id, "name": saved_name}
                 if filter_id in filters:
-                    # The store exists and its original filter was repurposed.
+                    # Preserve the existing filter settings on the duplicate store.
                     await sync_store.async_finish_pending_creation(creation_key)
                     raise ServiceValidationError(
                         translation_domain=DOMAIN, translation_key="store_already_exists"

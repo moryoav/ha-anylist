@@ -638,7 +638,7 @@ async def test_retry_a_partially_created_store(
     assert exc.value.translation_key == "store_already_exists"
 
 
-@pytest.mark.parametrize("edit", ["expanded", "replaced", "detached"])
+@pytest.mark.parametrize("edit", ["expanded", "replaced", "detached", "show_all"])
 async def test_retry_a_store_with_an_edited_filter(
     hass: HomeAssistant, action_client: ItemActionsClient, edit: str
 ) -> None:
@@ -653,6 +653,7 @@ async def test_retry_a_store_with_an_edited_filter(
     edited = ListStoreFilter(
         ["market"] if edit == "detached" else [store_id, "market"],
         includes_unassigned_items=True,
+        shows_all_items=edit == "show_all",
     )
     if edit == "replaced":
         shopping_list.store_filters.pop(filter_id)
@@ -661,7 +662,7 @@ async def test_retry_a_store_with_an_edited_filter(
     action_client.fail_store_response = False
     await _reload_client(hass, action_client)
 
-    if edit != "detached":
+    if edit in ("expanded", "replaced"):
         response = await hass.services.async_call(
             DOMAIN,
             "create_store",

@@ -7,7 +7,8 @@
   assignments on the list's to-do entity.
 - Create a store and its matching AnyList filter with `anylist.create_store`.
 - Reuse matching checked items when retrying an add that did not save the item.
-- Preserve changes to store filters when retrying an interrupted `create_store`.
+- Preserve filter edits on `create_store` retries and confirm the filter still
+  limits items by store.
 - Expire saved retries for item and store creation after 24 hours.
 - Use fresh IDs when retrying creation after a saved item, store, or filter was
   removed.
