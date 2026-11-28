@@ -346,10 +346,11 @@ async def test_retry_an_add_with_unconfirmed_stores(
     assert _stores(hass, added.id) == ["Fish Market"]
 
 
+@pytest.mark.parametrize("removed", [False, True])
 async def test_retry_when_reused_item_was_unchecked_before_timeout(
-    hass: HomeAssistant, action_client: ItemActionsClient
+    hass: HomeAssistant, action_client: ItemActionsClient, removed: bool
 ) -> None:
-    """Keep the original checked-item ID if the uncheck response is lost."""
+    """Retry the original uncheck or reuse a current match if it was removed."""
     original_uncheck = action_client.uncheck_item
 
     def uncheck_then_timeout(list_id: str, item_id: str) -> None:
@@ -363,9 +364,18 @@ async def test_retry_when_reused_item_was_unchecked_before_timeout(
     ):
         await _call(hass, "add_item", name="Milk", stores=["Fish Market"])
 
+    expected_id = "item-1"
+    if removed:
+        expected_id = "current-item"
+        action_client.lists[0].items = [
+            fake_item(expected_id, "Milk", quantity="2", details="Bakery", is_checked=True)
+        ]
+        await _reload_client(hass, action_client)
+
     await _call(hass, "add_item", name="Milk", stores=["Fish Market"])
     [item] = action_client.lists[0].items
-    assert (item.id, item.is_checked, item.store_ids) == ("item-1", False, ["market"])
+    assert (item.id, item.is_checked, item.store_ids) == (expected_id, False, ["market"])
+    assert (item.quantity, item.details) == ("2", "Bakery")
 
 
 @pytest.mark.parametrize(

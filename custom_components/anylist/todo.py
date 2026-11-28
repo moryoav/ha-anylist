@@ -374,6 +374,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                             await self._async_uncheck_reused_item(item_id, store_ids)
                         await sync_store.async_set_pending_creation(creation_key, None)
                         return
+                    if pending[1:] == ["uncheck"]:
+                        await sync_store.async_set_pending_creation(creation_key, None)
+                        item_id = None
 
             if item_id is None:
                 matches = [
@@ -697,7 +700,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             if creation_key is not None and existing_item.uid is not None:
                 sync_store = self._config_entry.runtime_data.sync_store
                 await sync_store.async_set_pending_creation(
-                    creation_key, [existing_item.uid]
+                    creation_key, [existing_item.uid, "uncheck"]
                 )
             await self._async_uncheck_reused_item(existing_item.uid, store_ids)
             if creation_key is not None and existing_item.uid is not None:
