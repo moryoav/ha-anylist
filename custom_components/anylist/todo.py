@@ -588,7 +588,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     values,
                     observed_ids=tuple(
                         identifier for identifier, present in (
-                            (store_id, store_saved),
+                            (store_id, store_id in shopping_list.stores),
                             (filter_id, filter_id in shopping_list.store_filters),
                         )
                         if present

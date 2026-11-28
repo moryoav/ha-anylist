@@ -680,18 +680,31 @@ async def test_retry_a_store_with_an_edited_filter(
     ]
 
 
-@pytest.mark.parametrize("remove_store", [False, True])
+@pytest.mark.parametrize(
+    ("remove_store", "renamed"), [(False, False), (True, False), (True, True)]
+)
 async def test_retry_replaces_store_records_deleted_after_readback(
-    hass: HomeAssistant, action_client: ItemActionsClient, remove_store: bool
+    hass: HomeAssistant, action_client: ItemActionsClient, remove_store: bool, renamed: bool
 ) -> None:
     """Use new IDs for previously observed store records removed in AnyList."""
+    shopping_list = action_client.lists[0]
+    original_create = action_client.create_store
+
+    def create_and_rename(list_id: str, name: str, ids: tuple[str, str]) -> None:
+        """Allow an app-side rename before the creation readback."""
+        original_create(list_id, name, ids)
+        if renamed:
+            shopping_list.stores[ids[0]] = "Bread Shop"
+
     action_client.filter_includes_unassigned = True
-    with pytest.raises(HomeAssistantError) as exc:
+    with (
+        patch.object(action_client, "create_store", side_effect=create_and_rename),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
         await _call(hass, "create_store", name="Bakery")
     assert exc.value.translation_key == "store_creation_unconfirmed"
     [first_call] = [args for action, args in action_client.calls if action == "create_store"]
     store_id, filter_id = first_call[2]
-    shopping_list = action_client.lists[0]
     shopping_list.store_filters.pop(filter_id)
     if remove_store:
         shopping_list.stores.pop(store_id)

@@ -11,7 +11,7 @@
   limits items by store.
 - Expire saved retries for item and store creation after 24 hours.
 - Use fresh IDs when retrying creation after a saved item, store, or filter was
-  removed.
+  removed, including stores renamed during creation.
 - Accept a single store name in item actions.
 - Return success for confirmed creations if local retry cleanup fails.
 
