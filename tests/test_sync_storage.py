@@ -236,13 +236,15 @@ async def test_verified_email_blocks_login_after_restart_without_a_config_entry(
 
 
 async def test_reconfigure_then_remove_deletes_the_accounts_saved_contents(hass):
-    """Changing email must keep one store and remove its private snapshots."""
+    """Remove the account's snapshots and pending creations after reconfiguration."""
     store = await async_get_sync_store(hass, "old@example.com", account_id="user-1")
     await store.async_save(
         {"version": 1, "user_id": "user-1", "resources": {"recipes": "private-cache"}}
     )
+    await store.async_set_pending_creation("retry", ["original-item"])
     other = await async_get_sync_store(hass, "other@example.com", account_id="user-2")
     await other.async_save({"version": 1, "resources": {"lists": "other-account"}})
+    await other.async_set_pending_creation("retry", ["other-item"])
     with patch(
         "custom_components.anylist.client.AnyListClient.login",
         return_value=real_client(),
@@ -254,12 +256,16 @@ async def test_reconfigure_then_remove_deletes_the_accounts_saved_contents(hass)
             hass, "new@example.com", "secret", account_id="user-1"
         )
     assert reconfigured is store
+    assert await reconfigured.async_get_pending_creation("retry") == ["original-item"]
     await async_remove_sync_store(hass, "new@example.com", account_id="user-1")
     assert await store.store.async_load() is None
+    assert await other.async_get_pending_creation("retry") == ["other-item"]
     assert (await other.store.async_load())["resources"] == {"lists": "other-account"}
     hass.data.pop("anylist_sync_stores")
     for email in ("old@example.com", "new@example.com"):
-        assert not (await async_get_sync_store(hass, email)).state
+        restored = await async_get_sync_store(hass, email)
+        assert not restored.state
+        assert await restored.async_get_pending_creation("retry") is None
 
 
 async def test_removal_deletes_cached_contents_but_keeps_an_active_ban(hass):

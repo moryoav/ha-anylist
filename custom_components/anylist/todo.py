@@ -33,6 +33,7 @@ from .client import (
     ListStoreFilter,
     SORT_ORDER_ALPHABETICAL,
     SORT_ORDER_MANUAL,
+    _generate_id,
     async_call_with_timeout,
     inserts_new_items_at_top,
     new_store_ids,
@@ -345,23 +346,57 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             )
         async with self._item_action_lock:
             await self._async_refresh_list()
-            matches = [
-                item for item in self.shopping_list.items
-                if item.is_checked and item.name.lower() == name.lower()
-            ]
-            if len(matches) > 1:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN,
-                    translation_key="ambiguous_todo_item",
+            store_ids = self._resolve_store_ids(stores)
+            creation_key = None
+            item_id = None
+            if store_ids is not None:
+                creation_key = self._creation_key(
+                    "item", name, quantity, notes, category, category_id,
+                    category_set_id, sorted(store_ids),
                 )
+                sync_store = self._config_entry.runtime_data.sync_store
+                pending = await sync_store.async_get_pending_creation(creation_key)
+                if pending:
+                    item_id = pending[0]
+                    saved = next(
+                        (item for item in self.shopping_list.items if item.id == item_id),
+                        None,
+                    )
+                    if saved is not None:
+                        if set(saved.store_ids) != set(store_ids):
+                            await self._async_update_item_fields(
+                                saved, None, None, None, store_ids
+                            )
+                            await self._async_refresh_after_mutation(item_id, store_ids)
+                        await sync_store.async_set_pending_creation(creation_key, None)
+                        return
+
+            if item_id is None:
+                matches = [
+                    item for item in self.shopping_list.items
+                    if item.is_checked and item.name.lower() == name.lower()
+                ]
+                if len(matches) > 1:
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN,
+                        translation_key="ambiguous_todo_item",
+                    )
             await self._async_create_item(
                 TodoItem(summary=name, description=notes),
                 quantity,
                 category=category,
                 category_id=category_id,
                 category_set_id=category_set_id,
-                store_ids=self._resolve_store_ids(stores),
+                store_ids=store_ids,
+                creation_key=creation_key,
+                item_id=item_id,
             )
+
+    def _creation_key(self, *parts: Any) -> str:
+        """Identify the request within its list without storing item details."""
+        return hashlib.sha256(
+            json.dumps([self._list_id, *parts], ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
 
     async def async_get_categories(
         self, category_set_id: str | None = None, include_counts: bool = False
@@ -599,6 +634,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         category_id: str | None = None,
         category_set_id: str | None = None,
         store_ids: list[str] | None = None,
+        creation_key: str | None = None,
+        item_id: str | None = None,
     ) -> None:
         """Use the list's settings and apply stores to new or reused items."""
         selected = None
@@ -616,7 +653,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 ) from err
         # Check for existing checked-off item with same name (case insensitive)
         existing_item = (
-            self._find_checked_item_by_name(item.summary) if item.summary else None
+            self._find_checked_item_by_name(item.summary)
+            if item.summary and item_id is None
+            else None
         )
 
         if existing_item:
@@ -651,6 +690,12 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             await self._async_refresh_after_mutation()
             return
 
+        if creation_key is not None:
+            if item_id is None:
+                item_id = _generate_id()
+            sync_store = self._config_entry.runtime_data.sync_store
+            await sync_store.async_set_pending_creation(creation_key, [item_id])
+
         at_top = inserts_new_items_at_top(self.shopping_list)
         if selected is not None:
             created = await self._async_call_client(
@@ -663,6 +708,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 item.description,
                 at_top,
                 store_ids or (),
+                item_id,
             )
         else:
             category_resolution = resolve_category_for_item(
@@ -703,10 +749,13 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 ),
                 at_top,
                 store_ids or (),
+                item_id,
             )
         await self._async_refresh_after_mutation(
             created.id if store_ids is not None else None, store_ids
         )
+        if creation_key is not None:
+            await sync_store.async_set_pending_creation(creation_key, None)
 
     def _find_checked_item_by_name(self, name: str) -> TodoItem | None:
         """Find an existing checked-off item by name (case insensitive)."""

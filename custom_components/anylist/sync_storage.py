@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 
 from .client import (
@@ -43,6 +44,39 @@ class AnyListSyncStore:
         self._account_store: AnyListSyncStore | None = None
         self._loaded = False
         self._load_lock = asyncio.Lock()
+        self._pending_creations: Store[dict[str, list[str]]] = Store(
+            hass, 1, f"{DOMAIN}.pending_creations.{key}", private=True, atomic_writes=True
+        )
+        self._creation_lock = asyncio.Lock()
+
+    async def async_get_pending_creation(self, key: str) -> list[str] | None:
+        """Read an unfinished creation independently of the sync snapshots."""
+        async with self._creation_lock:
+            records = await self._pending_creations.async_load() or {}
+            return records.get(key)
+
+    async def async_set_pending_creation(self, key: str, values: list[str] | None) -> None:
+        """Save a creation's identity before writing to AnyList, or clear it."""
+        async with self._creation_lock:
+            records = await self._pending_creations.async_load() or {}
+            if records.get(key) == values:
+                return
+            updated = dict(records)
+            if values is None:
+                updated.pop(key)
+            else:
+                updated[key] = values
+            await self._pending_creations.async_save(updated)
+            if await self._pending_creations.async_load() != updated:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="creation_state_save_failed",
+                )
+
+    async def async_remove_pending_creations(self) -> None:
+        """Remove unfinished creations when the user removes the integration."""
+        async with self._creation_lock:
+            await self._pending_creations.async_remove()
 
     async def async_load(self) -> None:
         """Load once, retaining cooldowns even if a resource cache is unusable."""
@@ -198,6 +232,7 @@ async def async_remove_sync_store(
 ) -> None:
     """Remove account contents while retaining an unexpired server cooldown."""
     store = await async_get_sync_store(hass, email, account_id=account_id)
+    await store.async_remove_pending_creations()
     if store.gate.until > time.time():
         await store.async_save({"version": 1, "resources": {}})
     else:

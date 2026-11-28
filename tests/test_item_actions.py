@@ -142,6 +142,16 @@ async def _call(hass: HomeAssistant, action: str, **data: Any) -> None:
     )
 
 
+async def _reload_client(hass: HomeAssistant, client: ItemActionsClient) -> None:
+    """Reload the entry without retaining the in-memory account stores."""
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    hass.data.pop("anylist_sync_stores")
+    with patch("custom_components.anylist.AnyListClient.login", return_value=client):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+
 async def _description(hass: HomeAssistant, item_id: str) -> str | None:
     """Read an item's generated description immediately after an action."""
     response = await hass.services.async_call(
@@ -244,9 +254,10 @@ async def test_add_item_with_stores(
     await _call(
         hass, "add_item", name="Salmon", stores=["Fish Market", "Costco", "Fish Market"]
     )
-    assert action_client.lists[0].items[-1].store_ids == ["market", "costco"]
+    added = action_client.lists[0].items[-1]
+    assert added.store_ids == ["market", "costco"]
     assert hass.states.get(ENTITY).attributes["available_stores"] == ["Costco", "Fish Market"]
-    assert _stores(hass, "new-item") == ["Costco", "Fish Market"]
+    assert _stores(hass, added.id) == ["Costco", "Fish Market"]
 
 
 async def test_create_store_and_assign_an_item(
@@ -273,7 +284,43 @@ async def test_create_store_and_assign_an_item(
         "Bakery", "Costco", "Fish Market"
     ]
     await _call(hass, "add_item", name="Bread", stores=["Bakery"])
-    assert _stores(hass, "new-item") == ["Bakery"]
+    assert _stores(hass, action_client.lists[0].items[-1].id) == ["Bakery"]
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+async def test_retry_an_add_with_unconfirmed_stores(
+    hass: HomeAssistant, action_client: ItemActionsClient, timed_out: bool
+) -> None:
+    """Retry the exact add after a reload without modifying a same-named item."""
+    shopping_list = action_client.lists[0]
+    existing = fake_item("different-item", "Salmon")
+    shopping_list.items.append(existing)
+    original_add = action_client.add_item_with_details
+
+    def add_without_stores(*args: Any) -> Any:
+        """Simulate an item saved without its assignments, with or without a timeout."""
+        added = original_add(*args)
+        added.store_ids = []
+        if timed_out:
+            raise TimeoutError("Item saved before the request timed out")
+        return added
+
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=add_without_stores),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "add_item", name="Salmon", stores=["Fish Market"])
+    assert exc.value.translation_key == (
+        "todo_mutation_failed" if timed_out else "item_stores_unconfirmed"
+    )
+    added = shopping_list.items[-1]
+    assert added.id != existing.id and added.store_ids == []
+
+    await _reload_client(hass, action_client)
+    await _call(hass, "add_item", name="Salmon", stores=["Fish Market"])
+    assert shopping_list.items[1:] == [existing, added]
+    assert existing.store_ids == []
+    assert _stores(hass, added.id) == ["Fish Market"]
 
 
 @pytest.mark.parametrize(

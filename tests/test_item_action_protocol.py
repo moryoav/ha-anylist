@@ -96,7 +96,8 @@ def test_add_item_sends_store_ids_on_the_new_item() -> None:
     client.post = lambda endpoint, payload: posts.append((endpoint, payload))
     category = api.ListCategory("dairy", "list-1", "main", "Dairy", "dairy")
     new_item = client.add_item_to_category(
-        "list-1", "Milk", category, details="Whole milk", store_ids=["costco", "market"]
+        "list-1", "Milk", category, details="Whole milk", store_ids=["costco", "market"],
+        item_id="original-item",
     )
     [(endpoint, body)] = posts
     assert endpoint == "data/shopping-lists/update"
@@ -108,10 +109,10 @@ def test_add_item_sends_store_ids_on_the_new_item() -> None:
     assert api._all_values(api._parse_fields(item), 16) == [b"costco", b"market"]
     parsed = api._parse_list_item(item)
     assert (parsed.id, parsed.details, parsed.store_ids) == (
-        new_item.id, "Whole milk", ["costco", "market"]
+        "original-item", "Whole milk", ["costco", "market"]
     )
     assert parsed.category_assignment.category_id == "dairy"
-    assert new_item.store_ids == parsed.store_ids
+    assert (new_item.id, new_item.store_ids) == (parsed.id, parsed.store_ids)
 
 
 def test_create_store_appends_store_and_filter_in_one_request() -> None:

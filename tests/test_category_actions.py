@@ -36,14 +36,15 @@ class CategoryClient(FakeAnyListClient):
         return deepcopy(self.lists)
 
     def add_item_to_category(
-        self, list_id, name, category, quantity=None, details=None, at_top=False, store_ids=()
+        self, list_id, name, category, quantity=None, details=None, at_top=False,
+        store_ids=(), item_id=None,
     ):
         """Apply an exact per-set category to a newly created server item."""
         self.calls.append(
             ("add_item_to_category", (list_id, category.id, category.category_group_id))
         )
         item = fake_item(
-            "created-" + str(len(self.calls)),
+            item_id or "created-" + str(len(self.calls)),
             name,
             quantity=quantity,
             details=details or "",

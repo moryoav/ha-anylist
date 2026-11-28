@@ -187,6 +187,9 @@
     "store_creation_unconfirmed": {
       "message": "The new store and its filter could not be confirmed. Check the list in AnyList before trying again."
     },
+    "creation_state_save_failed": {
+      "message": "Home Assistant could not save the information needed to retry this AnyList action."
+    },
     "todo_item_not_found": {
       "message": "The item was not found in this AnyList shopping list."
     },

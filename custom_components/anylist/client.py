@@ -1680,12 +1680,14 @@ class AnyListClient:
         category_assignment: ItemCategoryAssignment | None = None,
         at_top: bool = False,
         store_ids: Sequence[str] = (),
+        item_id: str | None = None,
     ) -> tuple[bytes, ListItem]:
         """Build one add operation and its item without sending a request."""
         category_match_id = (
             category_assignment.category_match_id if category_assignment else category
         )
-        item_id = _generate_id()
+        if item_id is None:
+            item_id = _generate_id()
         item = _pb_list_item(
             item_id=item_id,
             list_id=list_id,
@@ -1738,6 +1740,7 @@ class AnyListClient:
         category_assignment: ItemCategoryAssignment | None = None,
         at_top: bool = False,
         store_ids: Sequence[str] = (),
+        item_id: str | None = None,
     ) -> ListItem:
         """Add an item with details and stores at the requested position."""
         operation, item = self._build_item_add(
@@ -1749,6 +1752,7 @@ class AnyListClient:
             category_assignment,
             at_top,
             store_ids,
+            item_id,
         )
         self.post("data/shopping-lists/update", _pb_list_operation_list([operation]))
         return item
@@ -1762,6 +1766,7 @@ class AnyListClient:
         details: str | None = None,
         at_top: bool = False,
         store_ids: Sequence[str] = (),
+        item_id: str | None = None,
     ) -> ListItem:
         """Create an item with an exact per-set category and optional stores."""
         if category.list_id != list_id:
@@ -1775,6 +1780,7 @@ class AnyListClient:
             _assignment_for_category(category),
             at_top,
             store_ids,
+            item_id,
         )
 
     @_serialized

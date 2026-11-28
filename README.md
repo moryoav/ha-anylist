@@ -232,6 +232,10 @@ Pass the exact names from `available_stores` to `anylist.add_item` or
 Use `stores: []` to clear its assignments, or omit `stores` to keep them when
 updating or reusing a checked item.
 
+If adding a new item reports an error after saving the item, repeat the action
+with the same data. The integration uses the original item ID to finish the
+store assignment.
+
 ```yaml
 action: anylist.update_item
 target:

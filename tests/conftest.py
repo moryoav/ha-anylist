@@ -229,6 +229,7 @@ class FakeAnyListClient:
         category_assignment: Any | None = None,
         at_top: bool = False,
         store_ids: Sequence[str] = (),
+        item_id: str | None = None,
     ) -> Any:
         """Record adding a detailed todo item."""
         self.calls.append(
@@ -239,7 +240,11 @@ class FakeAnyListClient:
         )
         self.added_at_top.append(at_top)
         item = fake_item(
-            "new-item", name, quantity=quantity, details=details, store_ids=list(store_ids)
+            item_id or "new-item",
+            name,
+            quantity=quantity,
+            details=details,
+            store_ids=list(store_ids),
         )
         self.lists[0].items.insert(0 if at_top else len(self.lists[0].items), item)
         return item
