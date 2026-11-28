@@ -87,3 +87,61 @@ def test_omitted_fields_do_not_send_updates() -> None:
     client.post = lambda *args: requests.append(args)
     client.update_item_details("list-1", "item-1")
     assert requests == []
+
+
+def test_add_item_sends_store_ids_on_the_new_item() -> None:
+    """Send memberships in repeated field 16 alongside the category and notes."""
+    client = _client()
+    posts = []
+    client.post = lambda endpoint, payload: posts.append((endpoint, payload))
+    category = api.ListCategory("dairy", "list-1", "main", "Dairy", "dairy")
+    new_item = client.add_item_to_category(
+        "list-1", "Milk", category, details="Whole milk", store_ids=["costco", "market"]
+    )
+    [(endpoint, body)] = posts
+    assert endpoint == "data/shopping-lists/update"
+    operation = api._parse_fields(api._first_value(api._parse_fields(body), 1))
+    assert api._first_string(api._parse_fields(api._first_value(operation, 1)), 2) == (
+        "add-shopping-list-item"
+    )
+    item = api._first_value(operation, 6)
+    assert api._all_values(api._parse_fields(item), 16) == [b"costco", b"market"]
+    parsed = api._parse_list_item(item)
+    assert (parsed.id, parsed.details, parsed.store_ids) == (
+        new_item.id, "Whole milk", ["costco", "market"]
+    )
+    assert parsed.category_assignment.category_id == "dairy"
+    assert new_item.store_ids == parsed.store_ids
+
+
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [
+        (["market", "co_op"], [("remove", "costco"), ("add", "co_op")]),
+        ([], [("remove", "costco"), ("remove", "market")]),
+        (["market", "costco"], []),
+    ],
+)
+def test_update_item_sends_only_changed_store_ids(requested, expected) -> None:
+    """Use the web app's dedicated membership operations and skip no-ops."""
+    client = _client()
+    raw_item = api._field_string(16, "costco") + api._field_string(16, "market")
+    client._find_raw_list_item = lambda *_: raw_item
+    posts = []
+    client.post = lambda endpoint, payload: posts.append((endpoint, payload))
+    client.update_item_details("list-1", "item-1", store_ids=requested)
+    if not expected:
+        assert posts == []
+        return
+    [(endpoint, body)] = posts
+    assert endpoint == "data/shopping-lists/update"
+    operations = api._all_values(api._parse_fields(body), 1)
+    assert len(operations) == len(expected)
+    for raw, (handler, store_id) in zip(operations, expected, strict=True):
+        operation = api._parse_fields(raw)
+        metadata = api._parse_fields(api._first_value(operation, 1))
+        assert api._first_string(metadata, 2) == f"{handler}-list-item-store-id"
+        assert api._first_string(operation, 2) == "list-1"
+        assert api._first_string(operation, 3) == "item-1"
+        assert api._first_string(operation, 4) == store_id
+        assert 6 not in operation

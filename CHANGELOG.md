@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Assign items to existing AnyList stores with `anylist.add_item` and
+  `anylist.update_item`. Expose the available stores and each item's store
+  assignments on the list's to-do entity.
+
 ## 0.13.0 - 2026-11-11
 
 - Replace repeated full-account downloads with conditional shopping-list,

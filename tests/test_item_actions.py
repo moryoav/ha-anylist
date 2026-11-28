@@ -28,6 +28,7 @@ class ItemActionsClient(FakeAnyListClient):
 
     fail_reads = False
     fail_after_write = False
+    ignore_store_write = False
 
     def get_lists(self) -> list[Any]:
         """Fetch fresh objects without sharing mutable coordinator data."""
@@ -42,6 +43,7 @@ class ItemActionsClient(FakeAnyListClient):
         quantity: str | None = None,
         details: str | None = None,
         original_details: str | None = None,
+        store_ids: list[str] | None = None,
     ) -> None:
         """Apply supplied fields only, retaining everything else on the item."""
         self.calls.append(
@@ -61,6 +63,8 @@ class ItemActionsClient(FakeAnyListClient):
             current.quantity = quantity
         if details is not None:
             current.details = details
+        if store_ids is not None and not self.ignore_store_write:
+            current.store_ids = list(store_ids)
         if self.fail_after_write:
             self.fail_reads = True
 
@@ -78,12 +82,14 @@ async def action_client(hass: HomeAssistant) -> ItemActionsClient:
     client = ItemActionsClient(
         lists=[
             fake_list(
+                stores={"market": "Fish Market", "costco": "Costco"},
                 items=[
                     fake_item(
                         quantity="2",
                         details="Bakery",
                         is_checked=True,
                         category="bread",
+                        store_ids=["costco"],
                     )
                 ]
             )
@@ -128,6 +134,17 @@ async def _description(hass: HomeAssistant, item_id: str) -> str | None:
     return next(
         item.get("description")
         for item in response[ENTITY]["items"]
+        if item["uid"] == item_id
+    )
+
+
+def _stores(hass: HomeAssistant, item_id: str) -> list[str]:
+    """Read the item store names published in the to-do entity's state."""
+    groups = hass.states.get(ENTITY).attributes["items_by_category"]
+    return next(
+        item["stores"]
+        for group in groups
+        for item in group["items"]
         if item["uid"] == item_id
     )
 
@@ -197,6 +214,70 @@ async def test_reuse_checked_item(
         False,
     )
     assert item.category == "bread"
+    assert _stores(hass, "item-1") == ["Costco"]
+
+
+async def test_add_item_with_stores(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Resolve store names and expose the saved assignments and full catalog."""
+    await _call(
+        hass, "add_item", name="Salmon", stores=["Fish Market", "Costco", "Fish Market"]
+    )
+    assert action_client.lists[0].items[-1].store_ids == ["market", "costco"]
+    assert hass.states.get(ENTITY).attributes["available_stores"] == ["Costco", "Fish Market"]
+    assert _stores(hass, "new-item") == ["Costco", "Fish Market"]
+
+
+async def test_replace_and_clear_stores(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Replace stores on a reused item and clear them with a store-only update."""
+    await _call(hass, "add_item", name="milk", stores=["Fish Market"])
+    [item] = action_client.lists[0].items
+    assert (item.id, item.is_checked, item.store_ids) == ("item-1", False, ["market"])
+    assert _stores(hass, "item-1") == ["Fish Market"]
+    await _call(hass, "update_item", item="item-1", stores=[])
+    assert item.store_ids == []
+    assert (item.category, item.quantity, item.details) == ("bread", "2", "Bakery")
+    assert _stores(hass, "item-1") == []
+
+
+@pytest.mark.parametrize(
+    ("action", "name_arg", "additional_stores", "error"),
+    [
+        ("add_item", {"name": "Milk"}, {}, "store_not_found"),
+        ("update_item", {"item": "Milk"}, {"duplicate": "Costco"}, "store_ambiguous"),
+    ],
+)
+async def test_invalid_stores_abort_before_mutation(
+    hass: HomeAssistant,
+    action_client: ItemActionsClient,
+    action: str,
+    name_arg: dict[str, str],
+    additional_stores: dict[str, str],
+    error: str,
+) -> None:
+    """Reject names outside the target list and duplicate names before writes."""
+    action_client.lists[0].stores.update(additional_stores)
+    action_client.lists.append(fake_list("list-2", stores={"market": "Other Store"}))
+    names = ["Costco"] if additional_stores else ["Fish Market", "Other Store"]
+    original = deepcopy(action_client.lists[0])
+    with pytest.raises(ServiceValidationError) as exc:
+        await _call(hass, action, **name_arg, stores=names, notes="new notes")
+    assert exc.value.translation_key == error
+    assert action_client.lists[0] == original
+
+
+async def test_unconfirmed_stores_raise(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Report a mismatch if AnyList acknowledges a write without storing it."""
+    action_client.ignore_store_write = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "update_item", item="item-1", stores=["Fish Market"])
+    assert exc.value.translation_key == "item_stores_unconfirmed"
+    assert _stores(hass, "item-1") == ["Costco"]
 
 
 async def test_updates_read_fresh_cloud_values(
@@ -237,6 +318,8 @@ async def test_duplicate_names_require_uid(
         ("update_item", {"item": "item-1"}),
         ("add_item", {"name": "  "}),
         ("add_item", {"name": "Bread", "notes": None}),
+        ("add_item", {"name": "Bread", "stores": "Costco"}),
+        ("update_item", {"item": "item-1", "stores": [None]}),
         ("update_item", {"item": "item-1", "description": "Bakery"}),
     ],
 )

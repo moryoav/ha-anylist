@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
@@ -227,6 +228,7 @@ class FakeAnyListClient:
         category: str | None = None,
         category_assignment: Any | None = None,
         at_top: bool = False,
+        store_ids: Sequence[str] = (),
     ) -> Any:
         """Record adding a detailed todo item."""
         self.calls.append(
@@ -236,7 +238,9 @@ class FakeAnyListClient:
             )
         )
         self.added_at_top.append(at_top)
-        item = fake_item("new-item", name, quantity=quantity, details=details)
+        item = fake_item(
+            "new-item", name, quantity=quantity, details=details, store_ids=list(store_ids)
+        )
         self.lists[0].items.insert(0 if at_top else len(self.lists[0].items), item)
         return item
 
@@ -328,6 +332,7 @@ def fake_item(
     is_checked: bool = False,
     category: str | None = None,
     category_assignment: Any | None = None,
+    store_ids: list[str] | None = None,
 ) -> Any:
     """Return a fake AnyList item."""
     return SimpleNamespace(
@@ -339,6 +344,7 @@ def fake_item(
         is_checked=is_checked,
         category=category,
         category_assignment=category_assignment,
+        store_ids=store_ids if store_ids is not None else [],
     )
 
 
@@ -352,6 +358,7 @@ def fake_list(
     sort_order: str = "manual",
     sort_order_is_set: bool = False,
     new_item_position: str = "bottom",
+    stores: dict[str, str] | None = None,
 ) -> Any:
     """Return a fake AnyList shopping list."""
     return SimpleNamespace(
@@ -363,6 +370,7 @@ def fake_list(
         sort_order=sort_order,
         sort_order_is_set=sort_order_is_set,
         new_item_position=new_item_position,
+        stores=stores if stores is not None else {},
     )
 
 

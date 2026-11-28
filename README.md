@@ -183,8 +183,8 @@ data:
 
 `item` accepts an exact, case-sensitive name or the item UID returned by
 `todo.get_items`. If names are duplicated, use the UID to select the intended
-item. Supply at least one of `quantity`, `notes`, `category`, or `category_id`;
-omitted fields stay unchanged.
+item. Supply at least one of `quantity`, `notes`, `category`, `category_id`, or
+`stores`. Omit fields you want to keep.
 To clear a field, pass an empty string, for example `quantity: ""`. Clearing
 quantity does not clear notes, and clearing notes does not clear quantity.
 
@@ -194,6 +194,31 @@ its existing quantity or notes. If several checked items have the same name,
 the add action reports an ambiguity instead of choosing one. Use the update
 action with a UID, and `todo.update_item` to uncheck the selected item if needed.
 New items retain the normal category matching and **Insert New Items** behavior.
+
+### Assign Items to Stores
+
+In the AnyList mobile app, tap the pencil next to an item on the list, open
+**Stores**, then choose **Create a new store**. AnyList creates a filter for that
+store automatically. The app's stores and filters feature requires AnyList
+Complete. [AnyList's store setup guide](https://help.anylist.com/articles/assign-items-to-stores/)
+
+In Home Assistant, find the list's store names in the `available_stores`
+attribute of its to-do entity under **Developer tools → States**. Each item in
+`items_by_category` has a `stores` list of its assigned names.
+
+Pass the exact names from `available_stores` to `anylist.add_item` or
+`anylist.update_item`. Include all the stores you want assigned to the item.
+Use `stores: []` to clear its assignments, or omit `stores` to keep them when
+updating or reusing a checked item.
+
+```yaml
+action: anylist.update_item
+target:
+  entity_id: todo.anylist_groceries
+data:
+  item: Salmon
+  stores: [Fish Market, Costco]
+```
 
 ### Discover and Choose Categories
 

@@ -167,7 +167,16 @@
       "message": "Item name must not be blank."
     },
     "item_fields_required": {
-      "message": "Supply at least one of quantity, notes, category, or category_id."
+      "message": "Supply at least one of quantity, notes, category, category_id, or stores."
+    },
+    "store_not_found": {
+      "message": "Store '{name}' was not found in this list. Use an exact name from available_stores."
+    },
+    "store_ambiguous": {
+      "message": "More than one store in this list is named '{name}'. Give the stores distinct names in AnyList."
+    },
+    "item_stores_unconfirmed": {
+      "message": "The requested stores could not be confirmed after refreshing AnyList. Check the item before trying again."
     },
     "todo_item_not_found": {
       "message": "The item was not found in this AnyList shopping list."
@@ -307,7 +316,7 @@
     },
     "add_item": {
       "name": "Add item",
-      "description": "Add an item or reuse a matching checked item. A supplied category overrides its previous category. Omitted quantity, notes, and category assignments are preserved on reused items.",
+      "description": "Add an item or reuse a matching checked item. Set its quantity, notes, category, or stores.",
       "fields": {
         "name": {
           "name": "Name",
@@ -320,6 +329,10 @@
         "notes": {
           "name": "Notes",
           "description": "Item notes. Omit to preserve a reused item's notes. Use an empty string to clear them."
+        },
+        "stores": {
+          "name": "Stores",
+          "description": "Exact store names from available_stores. This replaces store assignments on a reused item. Omit to keep them, or pass an empty list to clear them."
         },
         "category": {
           "name": "Category",
@@ -337,7 +350,7 @@
     },
     "update_item": {
       "name": "Update item",
-      "description": "Change quantity, notes, or a category assignment without changing the item's name or checked state. Omitted fields and assignments in other category sets are preserved. Supply at least one field.",
+      "description": "Change quantity, notes, a category assignment, or stores. Supply at least one field.",
       "fields": {
         "item": {
           "name": "Item",
@@ -350,6 +363,10 @@
         "notes": {
           "name": "Notes",
           "description": "New notes. Omit to keep the current value. Use an empty string to clear them."
+        },
+        "stores": {
+          "name": "Stores",
+          "description": "Exact store names from available_stores. Supply all desired stores, or pass an empty list to remove all assignments."
         },
         "category": {
           "name": "Category",

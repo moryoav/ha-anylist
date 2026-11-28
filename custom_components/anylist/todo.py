@@ -28,6 +28,8 @@ from .category_catalog import (
     serialize_categories,
 )
 from .client import (
+    ListCategory,
+    ListItem,
     SORT_ORDER_ALPHABETICAL,
     SORT_ORDER_MANUAL,
     async_call_with_timeout,
@@ -101,7 +103,7 @@ def _ordered_items(shopping_list: Any) -> list[Any]:
 class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
     """An AnyList shopping list as a Home Assistant todo entity."""
 
-    _unrecorded_attributes = frozenset({"available_categories"})
+    _unrecorded_attributes = frozenset({"available_categories", "available_stores"})
 
     # The list is the main feature of its device and takes the device name.
     _attr_name = None
@@ -169,12 +171,11 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         """Return dynamic attributes for the todo entity."""
         entries: list[str] = []
         items_by_category: list[dict[str, Any]] = []
+        shopping_list = self.shopping_list
+        stores = getattr(shopping_list, "stores", {})
 
-        for shopping_list in self.coordinator.data.get("lists", []):
-            if shopping_list.id != self._list_id:
-                continue
-
-            groups: dict[str, list[dict[str, str]]] = {}
+        if shopping_list is not None:
+            groups: dict[str, list[dict[str, Any]]] = {}
             group_order = self._category_order(shopping_list)
 
             for item in _ordered_items(shopping_list):
@@ -209,6 +210,13 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                         ),
                         "name": display_name,
                         "status": status,
+                        "stores": sorted(
+                            {
+                                stores[store_id]
+                                for store_id in getattr(item, "store_ids", ())
+                                if store_id in stores
+                            }
+                        ),
                     }
                 )
 
@@ -225,7 +233,6 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 for category_name in group_order
                 if groups.get(category_name)
             ]
-            break
 
         items_signature_raw = ",".join(sorted(entries))
         items_by_category_raw = json.dumps(
@@ -234,13 +241,13 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             sort_keys=True,
             separators=(",", ":"),
         )
-        current_list = find_shopping_list(self.coordinator, self._list_id)
 
         return {
             "available_categories": (
-                serialize_categories(current_list, include_counts=True)["categories"]
-                if current_list is not None else []
+                serialize_categories(shopping_list, include_counts=True)["categories"]
+                if shopping_list is not None else []
             ),
+            "available_stores": sorted(stores.values()),
             "items_signature": hashlib.sha256(
                 items_signature_raw.encode("utf-8")
             ).hexdigest(),
@@ -319,13 +326,15 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         category: str | None = None,
         category_id: str | None = None,
         category_set_id: str | None = None,
+        stores: list[str] | None = None,
     ) -> None:
-        """Add an item with separate quantity/notes, reusing a checked match.
+        """Add an item with optional details and stores, reusing a checked match.
 
         Omitted fields retain their values when a checked item is reused;
         supplied empty strings clear them. The description stays read only.
         A supplied category overrides known categorization, including on a
         reused checked item. Invalid or ambiguous categories reject the action.
+        A supplied store list replaces the reused item's memberships.
         """
         if not name.strip():
             raise ServiceValidationError(
@@ -348,6 +357,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 category=category,
                 category_id=category_id,
                 category_set_id=category_set_id,
+                store_ids=self._resolve_store_ids(stores),
             )
 
     async def async_get_categories(
@@ -434,15 +444,19 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         category: str | None = None,
         category_id: str | None = None,
         category_set_id: str | None = None,
+        stores: list[str] | None = None,
     ) -> None:
         """Update one item by UID or exact name without changing other fields.
 
         At least one field must be supplied. Omitted fields are preserved and
-        empty strings clear quantity or notes. Duplicate names require a UID.
+        empty strings clear quantity or notes. An empty list clears stores.
+        Duplicate item names require a UID.
         A supplied category is an explicit move within its set. Validate it
         before changing any field, and preserve assignments in all other sets.
         """
-        if all(value is None for value in (quantity, notes, category, category_id)):
+        if all(
+            value is None for value in (quantity, notes, category, category_id, stores)
+        ):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="item_fields_required"
             )
@@ -461,6 +475,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     translation_domain=DOMAIN, translation_key="ambiguous_todo_item"
                 )
             current = matches[0]
+            store_ids = self._resolve_store_ids(stores)
+            selected = None
             if any(
                 value is not None for value in (category, category_id, category_set_id)
             ):
@@ -475,28 +491,60 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     raise ServiceValidationError(
                         translation_domain=DOMAIN, translation_key=err.reason
                     ) from err
-                await self._async_call_client(
-                    "update todo category and supplied fields",
-                    self._client.update_item_category,
-                    self._list_id,
-                    current.id,
-                    selected,
-                    quantity,
-                    notes,
-                    current.details,
+            await self._async_update_item_fields(
+                current, quantity, notes, selected, store_ids
+            )
+            await self._async_refresh_after_mutation(current.id, store_ids)
+
+    def _resolve_store_ids(self, names: list[str] | None) -> list[str] | None:
+        """Resolve unique exact store names from the freshly loaded list."""
+        if names is None:
+            return None
+        stores = self.shopping_list.stores
+        selected = []
+        for name in dict.fromkeys(names):
+            matches = [store_id for store_id, value in stores.items() if value == name]
+            if len(matches) != 1:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="store_ambiguous" if matches else "store_not_found",
+                    translation_placeholders={"name": name},
                 )
-                await self._async_refresh_list()
-                return
+            selected.append(matches[0])
+        return selected
+
+    async def _async_update_item_fields(
+        self,
+        current: ListItem,
+        quantity: str | None,
+        notes: str | None,
+        category: ListCategory | None,
+        store_ids: list[str] | None,
+    ) -> None:
+        """Apply supplied details and stores, optionally with a category change."""
+        if category is not None:
             await self._async_call_client(
-                "update todo quantity and notes",
-                self._client.update_item_details,
+                "update todo category and supplied fields",
+                self._client.update_item_category,
                 self._list_id,
                 current.id,
+                category,
                 quantity,
                 notes,
                 current.details,
+                store_ids,
             )
-            await self._async_refresh_list()
+            return
+        await self._async_call_client(
+            "update todo fields",
+            self._client.update_item_details,
+            self._list_id,
+            current.id,
+            quantity,
+            notes,
+            current.details,
+            store_ids,
+        )
 
     async def _async_create_item(
         self,
@@ -506,8 +554,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         category: str | None = None,
         category_id: str | None = None,
         category_set_id: str | None = None,
+        store_ids: list[str] | None = None,
     ) -> None:
-        """Share category, insertion-order, and checked-item reuse behavior."""
+        """Use the list's settings and apply stores to new or reused items."""
         selected = None
         if any(value is not None for value in (category, category_id, category_set_id)):
             try:
@@ -531,33 +580,16 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 selected is not None
                 or quantity is not None
                 or item.description is not None
+                or store_ids is not None
             ):
                 current = next(
                     candidate
                     for candidate in self.shopping_list.items
                     if candidate.id == existing_item.uid
                 )
-                if selected is not None:
-                    await self._async_call_client(
-                        "update reused todo category and supplied fields",
-                        self._client.update_item_category,
-                        self._list_id,
-                        current.id,
-                        selected,
-                        quantity,
-                        item.description,
-                        current.details,
-                    )
-                else:
-                    await self._async_call_client(
-                        "update reused todo quantity and notes",
-                        self._client.update_item_details,
-                        self._list_id,
-                        current.id,
-                        quantity,
-                        item.description,
-                        current.details,
-                    )
+                await self._async_update_item_fields(
+                    current, quantity, item.description, selected, store_ids
+                )
             # Reuse existing item by unchecking it
             _LOGGER.debug(
                 "Reusing existing checked item '%s' instead of creating duplicate",
@@ -569,20 +601,23 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 self._list_id,
                 existing_item.uid,
             )
+            await self._async_refresh_after_mutation(existing_item.uid, store_ids)
+            return
+
+        at_top = inserts_new_items_at_top(self.shopping_list)
+        if selected is not None:
+            created = await self._async_call_client(
+                "create todo item in category",
+                self._client.add_item_to_category,
+                self._list_id,
+                item.summary,
+                selected,
+                quantity,
+                item.description,
+                at_top,
+                store_ids or (),
+            )
         else:
-            if selected is not None:
-                await self._async_call_client(
-                    "create todo item in category",
-                    self._client.add_item_to_category,
-                    self._list_id,
-                    item.summary,
-                    selected,
-                    quantity,
-                    item.description,
-                    inserts_new_items_at_top(self.shopping_list),
-                )
-                await self._async_refresh_after_mutation()
-                return
             category_resolution = resolve_category_for_item(
                 item.summary,
                 self._list_id,
@@ -590,15 +625,11 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 self.coordinator.data.get("favourites", []),
             )
 
-            # Honour the list's "Insert New Items" setting like the AnyList app.
-            at_top = inserts_new_items_at_top(
-                find_shopping_list(self.coordinator, self._list_id)
-            )
-
             if (
                 not item.description
                 and quantity is None
                 and category_resolution is None
+                and store_ids is None
             ):
                 await self._async_call_client(
                     "create todo item",
@@ -610,7 +641,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 await self._async_refresh_after_mutation()
                 return
 
-            await self._async_call_client(
+            created = await self._async_call_client(
                 "create todo item with details",
                 self._client.add_item_with_details,
                 self._list_id,
@@ -624,8 +655,11 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     else None
                 ),
                 at_top,
+                store_ids or (),
             )
-        await self._async_refresh_after_mutation()
+        await self._async_refresh_after_mutation(
+            created.id if store_ids is not None else None, store_ids
+        )
 
     def _find_checked_item_by_name(self, name: str) -> TodoItem | None:
         """Find an existing checked-off item by name (case insensitive)."""
@@ -729,9 +763,21 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 translation_placeholders={"identifier": self._list_id},
             )
 
-    async def _async_refresh_after_mutation(self) -> None:
-        """Publish the write before a following todo service reads cached items."""
+    async def _async_refresh_after_mutation(
+        self, item_id: str | None = None, store_ids: list[str] | None = None
+    ) -> None:
+        """Publish the latest list and confirm any requested store membership."""
         await self._async_refresh_list()
+        if store_ids is None:
+            return
+        requested = set(store_ids)
+        if not any(
+            item.id == item_id and set(item.store_ids) == requested
+            for item in self.shopping_list.items
+        ):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="item_stores_unconfirmed"
+            )
 
     async def _async_call_client(self, action: str, func, *args) -> Any:
         """Run a todo mutation with logging and timeout protection."""

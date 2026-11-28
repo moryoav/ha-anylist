@@ -36,7 +36,7 @@ class CategoryClient(FakeAnyListClient):
         return deepcopy(self.lists)
 
     def add_item_to_category(
-        self, list_id, name, category, quantity=None, details=None, at_top=False
+        self, list_id, name, category, quantity=None, details=None, at_top=False, store_ids=()
     ):
         """Apply an exact per-set category to a newly created server item."""
         self.calls.append(
@@ -47,6 +47,7 @@ class CategoryClient(FakeAnyListClient):
             name,
             quantity=quantity,
             details=details or "",
+            store_ids=list(store_ids),
         )
         item.category_assignments = [
             api.ItemCategoryAssignment(
@@ -57,6 +58,7 @@ class CategoryClient(FakeAnyListClient):
         item.category = category.match_id
         self.lists[0].items.insert(0 if at_top else len(self.lists[0].items), item)
         self.added_at_top.append(at_top)
+        return item
 
     def create_category(self, list_id, category_set_id, name, sort_index):
         """Append a category while allowing a simulated unconfirmed server write."""
@@ -85,6 +87,7 @@ class CategoryClient(FakeAnyListClient):
         quantity=None,
         details=None,
         original_details=None,
+        store_ids=None,
     ):
         """Change one assignment without touching metadata in the fake server."""
         self.calls.append(
@@ -110,11 +113,14 @@ class CategoryClient(FakeAnyListClient):
             item.quantity = quantity
         if details is not None:
             item.details = details
+        if store_ids is not None:
+            item.store_ids = list(store_ids)
         if self.fail_after_write:
             self.fail_reads = True
 
     def update_item_details(
-        self, list_id, item_id, quantity=None, details=None, original_details=None
+        self, list_id, item_id, quantity=None, details=None, original_details=None,
+        store_ids=None,
     ):
         """Model independent notes and quantity edits for concurrent calls."""
         self.calls.append(("update_item_details", (list_id, item_id)))
@@ -123,6 +129,8 @@ class CategoryClient(FakeAnyListClient):
             item.quantity = quantity
         if details is not None:
             item.details = details
+        if store_ids is not None:
+            item.store_ids = list(store_ids)
 
     def uncheck_item(self, list_id, item_id):
         """Reuse a checked item without replacing its category assignments."""

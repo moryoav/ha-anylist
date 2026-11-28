@@ -498,6 +498,42 @@ def test_store_filter_rule_and_group_deletions_merge_independently(monkeypatch):
     assert all(number not in fields for number in (7, 8, 9, 10, 11, 12, 13, 14))
 
 
+def test_store_catalog_and_membership_survive_restore_and_delta(monkeypatch):
+    """Persist list-level stores and revalidate renames without rewriting items."""
+    costco = wire._field_message(
+        9, wire._field_string(1, "costco") + wire._field_string(4, "Costco")
+    )
+    market = wire._field_string(1, "market") + wire._field_string(3, "groceries")
+    item = raw_item() + wire._field_string(16, "market")
+    original_stores = costco + wire._field_message(
+        9, market + wire._field_string(4, "Market")
+    )
+    initial = wire._field_message(1, raw_list(items=[item])) + wire._field_message(
+        6, metadata(full=True, extra=original_stores)
+    )
+    renamed = wire._field_message(9, market + wire._field_string(4, "Fish Market"))
+    delta = wire._field_message(6, metadata(clock=2, extra=renamed))
+    HttpQueue(
+        monkeypatch,
+        [
+            ("/data/shopping-lists/all", 200, initial),
+            ("/data/shopping-lists/all", 304, b""),
+            ("/data/shopping-lists/all", 200, delta),
+        ],
+    )
+    client = real_client()
+    [before] = client.get_lists()
+    assert before.stores == {"costco": "Costco", "market": "Market"}
+    assert before.items[0].store_ids == ["market"]
+
+    restored = real_client()
+    restored.configure_sync(client.export_sync_state(), lambda *_: None, sync.SyncGate())
+    assert restored.get_lists() == [before]
+    [after] = restored.get_lists()
+    assert after.stores == {"costco": "Costco", "market": "Fish Market"}
+    assert after.items[0].store_ids == ["market"]
+
+
 def test_bad_delta_is_replaced_without_advancing_its_invalid_cursor(monkeypatch):
     """Malformed metadata must recover from a coherent full server snapshot."""
     original = initial_lists()
