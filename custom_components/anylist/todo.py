@@ -348,9 +348,10 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             creation_key = None
             item_id = None
             if store_ids is not None:
+                # A recreated store still represents the same request by name.
                 creation_key = self._creation_key(
                     "item", name, quantity, notes, category, category_id,
-                    category_set_id, sorted(store_ids),
+                    category_set_id, sorted(set(stores or ())),
                 )
                 sync_store = self._config_entry.runtime_data.sync_store
                 pending = await sync_store.async_get_pending_creation(creation_key)
