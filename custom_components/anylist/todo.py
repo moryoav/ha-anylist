@@ -399,7 +399,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                             for item in self.shopping_list.items
                         ):
                             await self._async_uncheck_reused_item(item_id, store_ids)
-                        await sync_store.async_set_pending_creation(creation_key, None)
+                        await sync_store.async_finish_pending_creation(creation_key)
                         return
                     if item_id in pending["observed_ids"] or values[1:] == ["uncheck"]:
                         await sync_store.async_set_pending_creation(creation_key, None)
@@ -547,11 +547,11 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 )
             if stores.get(store_id) == saved_name:
                 if any(store_id in store_filter.store_ids for store_filter in filters.values()):
-                    await sync_store.async_set_pending_creation(creation_key, None)
+                    await sync_store.async_finish_pending_creation(creation_key)
                     return {"id": store_id, "name": saved_name}
                 if filter_id in filters:
                     # The store exists and its original filter was repurposed.
-                    await sync_store.async_set_pending_creation(creation_key, None)
+                    await sync_store.async_finish_pending_creation(creation_key)
                     raise ServiceValidationError(
                         translation_domain=DOMAIN, translation_key="store_already_exists"
                     )
@@ -595,7 +595,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     translation_domain=DOMAIN,
                     translation_key="store_creation_unconfirmed",
                 )
-            await sync_store.async_set_pending_creation(creation_key, None)
+            await sync_store.async_finish_pending_creation(creation_key)
             return {"id": store_id, "name": saved_name}
 
     async def async_update_item(
@@ -772,7 +772,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 )
             await self._async_uncheck_reused_item(existing_item.uid, store_ids)
             if creation_key is not None and existing_item.uid is not None:
-                await sync_store.async_set_pending_creation(creation_key, None)
+                await sync_store.async_finish_pending_creation(creation_key)
             return
 
         if creation_key is not None:
@@ -856,7 +856,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 )
             raise
         if creation_key is not None:
-            await sync_store.async_set_pending_creation(creation_key, None)
+            await sync_store.async_finish_pending_creation(creation_key)
 
     async def _async_uncheck_reused_item(
         self, item_id: str | None, store_ids: list[str] | None

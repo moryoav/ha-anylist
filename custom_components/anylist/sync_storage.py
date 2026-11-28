@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from hashlib import sha256
+import logging
 import math
 import time
 from typing import Any, TypedDict
@@ -23,6 +24,7 @@ from .sync import SyncGate
 
 _STORES = f"{DOMAIN}_sync_stores"
 _PENDING_CREATION_TTL = 24 * 60 * 60
+_LOGGER = logging.getLogger(__name__)
 
 
 class PendingCreation(TypedDict):
@@ -58,6 +60,7 @@ class AnyListSyncStore:
             hass, 1, f"{DOMAIN}.pending_creations.{key}", private=True, atomic_writes=True
         )
         self._creation_lock = asyncio.Lock()
+        self._finished_creation_keys: set[str] = set()
 
     async def _async_load_pending_creations(self) -> dict[str, PendingCreation]:
         """Drop expired records and give older records an initial expiry."""
@@ -81,6 +84,9 @@ class AnyListSyncStore:
                 active[key] = record
         if active != records:
             await self._pending_creations.async_save(dict(active))
+        self._finished_creation_keys.intersection_update(active)
+        for key in self._finished_creation_keys:
+            active.pop(key)
         return active
 
     async def async_get_pending_creation(self, key: str) -> PendingCreation | None:
@@ -144,6 +150,15 @@ class AnyListSyncStore:
                     translation_domain=DOMAIN,
                     translation_key="creation_state_save_failed",
                 )
+            self._finished_creation_keys.clear()
+
+    async def async_finish_pending_creation(self, key: str) -> None:
+        """Forget a confirmed creation locally even if disk cleanup fails."""
+        try:
+            await self.async_set_pending_creation(key, None)
+        except (HomeAssistantError, OSError):
+            self._finished_creation_keys.add(key)
+            _LOGGER.warning("Could not remove a completed AnyList creation from storage")
 
     async def async_remove_pending_creations(self) -> None:
         """Remove unfinished creations when the user removes the integration."""

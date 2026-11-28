@@ -12,6 +12,7 @@
 - Use fresh IDs when retrying creation after a saved item, store, or filter was
   removed.
 - Accept a single store name in item actions.
+- Return success for confirmed creations if local retry cleanup fails.
 
 ## 0.13.0 - 2026-11-11
 

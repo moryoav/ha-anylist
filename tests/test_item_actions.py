@@ -326,6 +326,55 @@ async def test_create_store_and_assign_an_item(
 
 
 @pytest.mark.parametrize(
+    ("action", "data"),
+    [
+        ("add_item", {"name": "Salmon", "stores": ["Costco"]}),
+        ("create_store", {"name": "Bakery"}),
+    ],
+)
+async def test_confirmed_creation_succeeds_when_retry_cleanup_fails(
+    hass: HomeAssistant, action_client: ItemActionsClient, action: str, data: dict[str, Any]
+) -> None:
+    """Report confirmation and skip the stale retry after a local cleanup error."""
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    storage = entry.runtime_data.sync_store._pending_creations
+    original_save = storage.async_save
+
+    async def drop_empty_save(records: dict[str, Any]) -> None:
+        """Simulate a storage write error logged by HA without raising."""
+        if records:
+            await original_save(records)
+
+    with patch.object(storage, "async_save", side_effect=drop_empty_save):
+        await _call(hass, action, **data)
+        assert len(await storage.async_load()) == 1
+
+        shopping_list = action_client.lists[0]
+        if action == "add_item":
+            await _call(hass, action, **data)
+            first, second = shopping_list.items[1:]
+            assert first.id != second.id
+            assert first.store_ids == second.store_ids == ["costco"]
+        else:
+            with pytest.raises(ServiceValidationError) as exc:
+                await _call(hass, action, **data)
+            assert exc.value.translation_key == "store_already_exists"
+            assert list(shopping_list.stores.values()).count("Bakery") == 1
+
+
+async def test_creation_stops_when_retry_id_cannot_be_saved(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Require a durable retry identity before starting the remote write."""
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    storage = entry.runtime_data.sync_store._pending_creations
+    with patch.object(storage, "async_save"), pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "add_item", name="Salmon", stores=["Costco"])
+    assert exc.value.translation_key == "creation_state_save_failed"
+    assert len(action_client.lists[0].items) == 1
+
+
+@pytest.mark.parametrize(
     "interruption",
     ["unconfirmed", "timeout", "checked", "recreated_store", "renamed_store", "legacy"],
 )
