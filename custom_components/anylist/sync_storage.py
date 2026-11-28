@@ -51,15 +51,24 @@ class AnyListSyncStore:
         self._account_store: AnyListSyncStore | None = None
         self._loaded = False
         self._load_lock = asyncio.Lock()
-        self._pending_creations: Store[dict[str, PendingCreation]] = Store(
+        self._pending_creations: Store[dict[str, PendingCreation | list[str]]] = Store(
             hass, 1, f"{DOMAIN}.pending_creations.{key}", private=True, atomic_writes=True
         )
         self._creation_lock = asyncio.Lock()
 
+    async def _async_load_pending_creations(self) -> dict[str, PendingCreation]:
+        """Accept older value lists while keeping their original request keys."""
+        records = await self._pending_creations.async_load() or {}
+        return {
+            key: PendingCreation(values=record, aliases=[])
+            if isinstance(record, list) else record
+            for key, record in records.items()
+        }
+
     async def async_get_pending_creation(self, key: str) -> list[str] | None:
         """Read an unfinished creation independently of the sync snapshots."""
         async with self._creation_lock:
-            records = await self._pending_creations.async_load() or {}
+            records = await self._async_load_pending_creations()
             record = records.get(key)
             return record["values"] if record is not None else None
 
@@ -68,7 +77,7 @@ class AnyListSyncStore:
     ) -> tuple[str, list[str]] | None:
         """Find one retry by any of its request keys, including its original key."""
         async with self._creation_lock:
-            records = await self._pending_creations.async_load() or {}
+            records = await self._async_load_pending_creations()
             matches = [
                 (key, record["values"])
                 for key, record in records.items()
@@ -85,7 +94,7 @@ class AnyListSyncStore:
     ) -> None:
         """Save a creation's identity before writing to AnyList, or clear it."""
         async with self._creation_lock:
-            records = await self._pending_creations.async_load() or {}
+            records = await self._async_load_pending_creations()
             record = (
                 PendingCreation(values=values, aliases=list(aliases))
                 if values is not None
@@ -93,7 +102,7 @@ class AnyListSyncStore:
             )
             if records.get(key) == record:
                 return
-            updated = dict(records)
+            updated: dict[str, PendingCreation | list[str]] = dict(records)
             if record is None:
                 updated.pop(key)
             else:

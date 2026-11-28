@@ -152,6 +152,17 @@ async def _reload_client(hass: HomeAssistant, client: ItemActionsClient) -> None
     await hass.async_block_till_done()
 
 
+def _use_legacy_retry_records(hass_storage: dict[str, Any]) -> None:
+    """Represent saved attempts in the original version-one list format."""
+    [envelope] = [
+        value for key, value in hass_storage.items()
+        if key.startswith(f"{DOMAIN}.pending_creations.")
+    ]
+    envelope["data"] = {
+        key: record["values"] for key, record in envelope["data"].items()
+    }
+
+
 async def _description(hass: HomeAssistant, item_id: str) -> str | None:
     """Read an item's generated description immediately after an action."""
     response = await hass.services.async_call(
@@ -301,10 +312,14 @@ async def test_create_store_and_assign_an_item(
 
 
 @pytest.mark.parametrize(
-    "interruption", ["unconfirmed", "timeout", "checked", "recreated_store", "renamed_store"]
+    "interruption",
+    ["unconfirmed", "timeout", "checked", "recreated_store", "renamed_store", "legacy"],
 )
 async def test_retry_an_add_with_unconfirmed_stores(
-    hass: HomeAssistant, action_client: ItemActionsClient, interruption: str
+    hass: HomeAssistant,
+    action_client: ItemActionsClient,
+    interruption: str,
+    hass_storage: dict[str, Any],
 ) -> None:
     """Retry the exact add after a reload without modifying a same-named item."""
     shopping_list = action_client.lists[0]
@@ -340,10 +355,18 @@ async def test_retry_an_add_with_unconfirmed_stores(
     if interruption == "renamed_store":
         store_name = "Seafood"
         shopping_list.stores[store_id] = store_name
+    if interruption == "legacy":
+        _use_legacy_retry_records(hass_storage)
 
     await _reload_client(hass, action_client)
+    expected_items = list(shopping_list.items)
+    if interruption == "legacy":
+        await _call(hass, "add_item", name="Bread", stores=[store_name])
+        bread = shopping_list.items[-1]
+        assert bread.name == "Bread" and bread.store_ids == [store_id]
+        expected_items.append(bread)
     await _call(hass, "add_item", name="Salmon", stores=[store_name])
-    assert shopping_list.items[1:] == [existing, added]
+    assert shopping_list.items == expected_items
     assert existing.store_ids == []
     assert not added.is_checked
     assert added.store_ids == [store_id]
@@ -398,7 +421,10 @@ async def test_invalid_store_name_is_rejected(
 
 @pytest.mark.parametrize("timed_out", [False, True])
 async def test_retry_a_partially_created_store(
-    hass: HomeAssistant, action_client: ItemActionsClient, timed_out: bool
+    hass: HomeAssistant,
+    action_client: ItemActionsClient,
+    timed_out: bool,
+    hass_storage: dict[str, Any],
 ) -> None:
     """Complete a pending store across reloads and changes in name casing."""
     action_client.ignore_new_filter = True
@@ -414,6 +440,8 @@ async def test_retry_a_partially_created_store(
 
     action_client.ignore_new_filter = False
     action_client.fail_store_response = False
+    if not timed_out:
+        _use_legacy_retry_records(hass_storage)
     await _reload_client(hass, action_client)
     await _call(hass, "create_store", name=" bakery ")
     assert action_client.lists[0].stores == {
