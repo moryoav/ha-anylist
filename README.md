@@ -227,10 +227,10 @@ In Home Assistant, find the list's store names in the `available_stores`
 attribute of its to-do entity under **Developer tools → States**. Items in
 `items_by_category` include a `stores` list when they have store assignments.
 
-Pass the exact names from `available_stores` to `anylist.add_item` or
-`anylist.update_item`. Include all the stores you want assigned to the item.
-Use `stores: []` to clear its assignments, or omit `stores` to keep them when
-updating or reusing a checked item.
+Pass a single name or a list of exact names from `available_stores` to
+`anylist.add_item` or `anylist.update_item`. Include all the stores you want
+assigned to the item. Use `stores: []` to clear its assignments, or omit
+`stores` to keep them when updating or reusing a checked item.
 
 If adding a new item reports an error after saving the item, repeat the action
 within 24 hours with the same data. The integration uses the saved item to finish

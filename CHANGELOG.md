@@ -11,6 +11,7 @@
 - Expire saved retries for item and store creation after 24 hours.
 - Use fresh IDs when retrying creation after a saved item, store, or filter was
   removed.
+- Accept a single store name in item actions.
 
 ## 0.13.0 - 2026-11-11
 

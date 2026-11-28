@@ -284,6 +284,20 @@ async def test_actions_accept_number_like_store_names(
     assert _stores(hass, added.id) == ["811"]
 
 
+@pytest.mark.parametrize(("store", "expected"), [("Costco", "Costco"), (711, "711")])
+async def test_actions_accept_a_single_store_name(
+    hass: HomeAssistant, action_client: ItemActionsClient, store: str | int, expected: str
+) -> None:
+    """Accept a single YAML name or number in both item actions."""
+    shopping_list = action_client.lists[0]
+    shopping_list.stores["seven"] = "711"
+    await _call(hass, "add_item", name="Salmon", stores=store)
+    added = shopping_list.items[-1]
+    assert _stores(hass, added.id) == [expected]
+    await _call(hass, "update_item", item=added.id, stores="Fish Market")
+    assert _stores(hass, added.id) == ["Fish Market"]
+
+
 async def test_create_store_and_assign_an_item(
     hass: HomeAssistant, action_client: ItemActionsClient
 ) -> None:
@@ -764,7 +778,8 @@ async def test_duplicate_names_require_uid(
         ("update_item", {"item": "item-1"}),
         ("add_item", {"name": "  "}),
         ("add_item", {"name": "Bread", "notes": None}),
-        ("add_item", {"name": "Bread", "stores": "Costco"}),
+        ("add_item", {"name": "Bread", "stores": None}),
+        ("add_item", {"name": "Bread", "stores": {"name": "Costco"}}),
         ("update_item", {"item": "item-1", "stores": [None]}),
         ("update_item", {"item": "item-1", "description": "Bakery"}),
     ],
