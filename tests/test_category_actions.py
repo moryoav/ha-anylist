@@ -472,6 +472,40 @@ async def test_store_aware_add_requires_category_readback(hass, category_client,
     )
 
 
+async def test_checked_reuse_keeps_retry_target_when_reopened_before_readback(
+    hass, category_client
+):
+    """Retry the same item when another client reopens it during a partial write."""
+    shopping_list = category_client.lists[0]
+    shopping_list.stores["costco"] = "Costco"
+    [item] = shopping_list.items
+    assignments = item.category_assignments
+    update = category_client.update_item_category
+
+    def save_stores_and_reopen(*args, **kwargs):
+        """Keep the old category and simulate another client reopening the item."""
+        update(*args, **kwargs)
+        item.category_assignments = assignments
+        item.category_assignment = assignments[0]
+        item.is_checked = False
+
+    data = {"name": "Original", "category": "Workshop Supplies", "stores": ["Costco"]}
+    with (
+        patch.object(category_client, "update_item_category", side_effect=save_stores_and_reopen),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await call(hass, "add_item", **data)
+    assert exc.value.translation_key == "item_category_unconfirmed"
+    assert not item.is_checked and item.store_ids == ["costco"]
+
+    await call(hass, "add_item", **data)
+    assert shopping_list.items == [item]
+    assert any(
+        assignment.category_group_id == "set-a" and assignment.category_id == "tools-a"
+        for assignment in item.category_assignments
+    )
+
+
 async def test_checked_reuse_rejects_rebound_category_before_uncheck(hass, category_client):
     """Recheck the actual category assignment after saving the uncheck retry."""
     shopping_list = category_client.lists[0]

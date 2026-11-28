@@ -869,10 +869,6 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     expected_item_name=item.summary if creation_key is not None else None,
                     rename_retry_key=creation_key,
                 )
-                if store_ids is not None:
-                    # Keep the checked item available for retry until stores are saved.
-                    await self._async_refresh_after_mutation(current.id, store_ids)
-                    self._confirm_item_category(current.id, category, category_id, category_set_id)
             # Reuse existing item by unchecking it
             _LOGGER.debug(
                 "Reusing existing checked item '%s' instead of creating duplicate",
@@ -880,10 +876,14 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             )
             if creation_key is not None and existing_item.uid is not None:
                 sync_store = self._config_entry.runtime_data.sync_store
+                # A partial field write or a concurrent reopen must remain retryable.
                 await sync_store.async_set_pending_creation(
-                    creation_key, [existing_item.uid, "uncheck"], aliases=creation_aliases
+                    creation_key, [existing_item.uid, "uncheck"], aliases=creation_aliases,
+                    observed_ids=(existing_item.uid,),
                 )
+                await self._async_refresh_after_mutation(existing_item.uid, store_ids)
                 await self._async_get_retry_item(existing_item.uid, item.summary, creation_key)
+                self._check_store_selection(store_names, store_ids)
                 self._confirm_item_category(existing_item.uid, category, category_id, category_set_id)
             await self._async_uncheck_reused_item(
                 existing_item.uid, store_ids, name=item.summary, creation_key=creation_key
