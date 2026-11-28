@@ -542,6 +542,47 @@ async def test_retry_a_partially_created_store(
     assert exc.value.translation_key == "store_already_exists"
 
 
+@pytest.mark.parametrize("edit", ["expanded", "replaced", "detached"])
+async def test_retry_a_store_with_an_edited_filter(
+    hass: HomeAssistant, action_client: ItemActionsClient, edit: str
+) -> None:
+    """Keep filter edits made in the app after an interrupted creation."""
+    action_client.fail_store_response = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "todo_mutation_failed"
+    [first_call] = [args for action, args in action_client.calls if action == "create_store"]
+    store_id, filter_id = first_call[2]
+    shopping_list = action_client.lists[0]
+    edited = ListStoreFilter(
+        ["market"] if edit == "detached" else [store_id, "market"],
+        includes_unassigned_items=True,
+    )
+    if edit == "replaced":
+        shopping_list.store_filters.pop(filter_id)
+        filter_id = "new-filter"
+    shopping_list.store_filters[filter_id] = edited
+    action_client.fail_store_response = False
+    await _reload_client(hass, action_client)
+
+    if edit != "detached":
+        response = await hass.services.async_call(
+            DOMAIN,
+            "create_store",
+            {"entity_id": ENTITY, "name": "Bakery"},
+            blocking=True,
+            return_response=True,
+        )
+        assert response[ENTITY] == {"id": store_id, "name": "Bakery"}
+    with pytest.raises(ServiceValidationError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_already_exists"
+    assert shopping_list.store_filters == {filter_id: edited}
+    assert [args for action, args in action_client.calls if action == "create_store"] == [
+        first_call
+    ]
+
+
 @pytest.mark.parametrize("flag", ["filter_includes_unassigned", "filter_shows_all"])
 async def test_create_store_rejects_a_filter_that_shows_other_items(
     hass: HomeAssistant, action_client: ItemActionsClient, flag: str

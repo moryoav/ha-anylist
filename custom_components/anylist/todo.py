@@ -508,7 +508,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             return match
 
     async def async_create_store(self, name: str) -> dict[str, str]:
-        """Create and verify a store and filter, reusing IDs on a partial retry."""
+        """Create and verify a store and filter, preserving filter edits on retry."""
         name = name.strip()
         if not name:
             raise ServiceValidationError(
@@ -518,7 +518,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         creation_key = self._creation_key("store", normalized)
         async with self._item_action_lock:
             await self._async_refresh_list()
-            stores = self.shopping_list.stores
+            shopping_list = self.shopping_list
+            stores = shopping_list.stores
             sync_store = self._config_entry.runtime_data.sync_store
             pending = await sync_store.async_get_pending_creation(creation_key)
             saved_name, store_id, filter_id = pending or [name, *new_store_ids()]
@@ -532,6 +533,17 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="store_already_exists"
                 )
+            if stores.get(store_id) == saved_name:
+                filters = shopping_list.store_filters
+                if any(store_id in store_filter.store_ids for store_filter in filters.values()):
+                    await sync_store.async_set_pending_creation(creation_key, None)
+                    return {"id": store_id, "name": saved_name}
+                if filter_id in filters:
+                    # The store exists and its original filter was repurposed.
+                    await sync_store.async_set_pending_creation(creation_key, None)
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN, translation_key="store_already_exists"
+                    )
             # The server might save a record before the request times out.
             await sync_store.async_set_pending_creation(
                 creation_key, [saved_name, store_id, filter_id]
