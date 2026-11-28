@@ -416,6 +416,53 @@ async def test_creation_stops_when_retry_id_cannot_be_saved(
     assert len(action_client.lists[0].items) == 1
 
 
+@pytest.mark.parametrize("action", ["add_item", "create_store"])
+async def test_deleted_creation_uses_fresh_ids_after_cleanup_fails(
+    hass: HomeAssistant, action_client: ItemActionsClient, action: str
+) -> None:
+    """Record IDs before cleanup so a restart can recognize later deletion."""
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    storage = entry.runtime_data.sync_store._pending_creations
+    original_save = storage.async_save
+    cleanup_started = False
+
+    async def fail_during_cleanup(records: dict[str, Any]) -> None:
+        """Allow writes up to the point where the action starts retiring its record."""
+        nonlocal cleanup_started
+        if not records:
+            cleanup_started = True
+        if not cleanup_started:
+            await original_save(records)
+
+    request = {"name": "Salmon", "stores": ["Costco"]} if action == "add_item" else {"name": "Bakery"}
+    with (
+        patch.object(storage, "async_save", side_effect=fail_during_cleanup),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, action, **request)
+    assert exc.value.translation_key == "creation_completion_save_failed"
+
+    shopping_list = action_client.lists[0]
+    if action == "add_item":
+        removed_ids = {shopping_list.items.pop().id}
+    else:
+        [store_id] = [key for key, name in shopping_list.stores.items() if name == "Bakery"]
+        shopping_list.stores.pop(store_id)
+        removed_ids = {store_id, *shopping_list.store_filters}
+        shopping_list.store_filters.clear()
+
+    await _reload_client(hass, action_client)
+    await _call(hass, action, **request)
+    if action == "add_item":
+        [item] = shopping_list.items[1:]
+        assert item.id not in removed_ids and item.store_ids == ["costco"]
+    else:
+        [store_id] = [key for key, name in shopping_list.stores.items() if name == "Bakery"]
+        [filter_id] = shopping_list.store_filters
+        assert not removed_ids.intersection((store_id, filter_id))
+        assert shopping_list.store_filters[filter_id] == ListStoreFilter([store_id])
+
+
 @pytest.mark.parametrize(
     "interruption",
     ["unconfirmed", "timeout", "checked", "recreated_store", "renamed_store", "legacy"],

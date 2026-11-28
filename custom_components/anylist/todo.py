@@ -579,7 +579,10 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                         raise HomeAssistantError(
                             translation_domain=DOMAIN, translation_key="store_creation_unconfirmed"
                         )
-                    await sync_store.async_finish_pending_creation(creation_key)
+                    await sync_store.async_finish_pending_creation(
+                        creation_key,
+                        observed_ids=(store_id, filter_id) if filter_id in filters else (store_id,),
+                    )
                     return {"id": store_id, "name": saved_name}
                 if filter_id in filters:
                     # Preserve the existing filter settings on the duplicate store.
@@ -631,7 +634,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     translation_domain=DOMAIN,
                     translation_key="store_creation_unconfirmed",
                 )
-            await sync_store.async_finish_pending_creation(creation_key)
+            await sync_store.async_finish_pending_creation(
+                creation_key, observed_ids=(store_id, filter_id)
+            )
             return {"id": store_id, "name": saved_name}
 
     def _store_filter_key(self, store_filter: ListStoreFilter) -> str:
@@ -924,7 +929,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 )
             raise
         if creation_key is not None:
-            await sync_store.async_finish_pending_creation(creation_key)
+            await sync_store.async_finish_pending_creation(creation_key, observed_ids=(created.id,))
 
     async def _async_uncheck_reused_item(
         self, item_id: str | None, store_ids: list[str] | None

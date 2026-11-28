@@ -166,14 +166,24 @@ class AnyListSyncStore:
                     translation_key="creation_state_save_failed",
                 )
 
-    async def async_finish_pending_creation(self, key: str) -> None:
-        """Remove a confirmed attempt or mark it complete for future processes."""
+    async def async_finish_pending_creation(
+        self, key: str, *, observed_ids: tuple[str, ...] = ()
+    ) -> None:
+        """Record observed IDs before retiring an attempt."""
         storage_error = None
         try:
             async with self._creation_lock:
                 records = await self._async_load_pending_creations()
-                record = records.pop(key, None)
-                if record is None or await self._async_write_pending_creations(records):
+                record = records.get(key)
+                if record is None:
+                    return
+                observed = sorted({*record["observed_ids"], *observed_ids})
+                if observed != record["observed_ids"]:
+                    record = {**record, "observed_ids": observed}
+                    records[key] = record
+                    await self._async_write_pending_creations(records)
+                records.pop(key)
+                if await self._async_write_pending_creations(records):
                     return
                 records[key] = {**record, "completed": True}
                 if await self._async_write_pending_creations(records):
