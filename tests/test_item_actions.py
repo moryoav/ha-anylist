@@ -373,6 +373,48 @@ async def test_retry_an_add_with_unconfirmed_stores(
     assert _stores(hass, added.id) == [store_name]
 
 
+async def test_retry_detects_deletion_during_pending_save(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Reject a retry if another action deletes the item during the storage write."""
+    shopping_list = action_client.lists[0]
+    original_add = action_client.add_item_with_details
+
+    def add_then_timeout(*args: Any) -> None:
+        """Save the item and its stores before losing the response."""
+        original_add(*args)
+        raise TimeoutError("Item saved before the request timed out")
+
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=add_then_timeout),
+        pytest.raises(HomeAssistantError),
+    ):
+        await _call(hass, "add_item", name="Salmon", stores=["Fish Market"])
+    added = shopping_list.items[-1]
+    assert added.store_ids == ["market"]
+
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    sync_store = entry.runtime_data.sync_store
+    original_save = sync_store.async_set_pending_creation
+
+    async def save_then_delete(
+        key: str, values: list[str] | None, *, aliases: tuple[str, ...] = ()
+    ) -> None:
+        """Publish the deleted item before the retry continues after saving."""
+        await original_save(key, values, aliases=aliases)
+        if values is not None:
+            shopping_list.items.remove(added)
+            await entry.runtime_data.coordinator.async_refresh()
+
+    with (
+        patch.object(sync_store, "async_set_pending_creation", side_effect=save_then_delete),
+        pytest.raises(ServiceValidationError) as exc,
+    ):
+        await _call(hass, "add_item", name="Salmon", stores=["Fish Market"])
+    assert exc.value.translation_key == "todo_item_not_found"
+    assert all(item.id != added.id for item in shopping_list.items)
+
+
 @pytest.mark.parametrize("removed", [False, True])
 async def test_retry_when_reused_item_was_unchecked_before_timeout(
     hass: HomeAssistant, action_client: ItemActionsClient, removed: bool
