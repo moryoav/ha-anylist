@@ -150,8 +150,9 @@ class AnyListSyncStore:
                     record["observed_ids"] = sorted(
                         {*previous["observed_ids"], *observed_ids}
                     )
-                    if unconfirmed_filter_key is None:
-                        unconfirmed_filter_key = previous.get("unconfirmed_filter_key")
+                    unconfirmed_filter_key = previous.get(
+                        "unconfirmed_filter_key", unconfirmed_filter_key
+                    )
                 if unconfirmed_filter_key is not None:
                     record["unconfirmed_filter_key"] = unconfirmed_filter_key
             if previous == record:

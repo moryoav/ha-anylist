@@ -1172,6 +1172,43 @@ async def test_retry_distinguishes_filter_edits_from_a_failed_readback(
     assert [op for op, _ in action_client.calls].count("create_store") == 1
 
 
+async def test_store_retry_preserves_evidence_of_a_filter_edit_across_a_second_timeout(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Keep the first filter observation while recovering a missing store."""
+    shopping_list = action_client.lists[0]
+    create_store = action_client.create_store
+
+    def save_only_filter(list_id: str, name: str, ids: tuple[str, str], *args: Any) -> bool:
+        """Simulate a partial save where the filter reached AnyList first."""
+        wrote = create_store(list_id, name, ids, *args)
+        shopping_list.stores.pop(ids[0])
+        return wrote
+
+    with (
+        patch.object(action_client, "create_store", side_effect=save_only_filter),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "store_creation_unconfirmed"
+    [(filter_id, original_filter)] = shopping_list.store_filters.items()
+    [store_id] = original_filter.store_ids
+    edited = ListStoreFilter([store_id, "costco"])
+    shopping_list.store_filters[filter_id] = edited
+
+    action_client.fail_store_response = True
+    with pytest.raises(HomeAssistantError) as exc:
+        await _call(hass, "create_store", name="Bakery")
+    assert exc.value.translation_key == "todo_mutation_failed"
+    assert shopping_list.stores[store_id] == "Bakery"
+    action_client.fail_store_response = False
+    await _reload_client(hass, action_client)
+
+    await _call(hass, "create_store", name="Bakery")
+    assert shopping_list.store_filters == {filter_id: edited}
+    assert [op for op, _ in action_client.calls].count("create_store") == 2
+
+
 @pytest.mark.parametrize("action", ["add_item", "update_item"])
 async def test_item_write_checks_store_mapping_at_client_read(
     hass: HomeAssistant, action_client: ItemActionsClient, action: str
