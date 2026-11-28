@@ -373,6 +373,39 @@ async def test_retry_an_add_with_unconfirmed_stores(
     assert _stores(hass, added.id) == [store_name]
 
 
+@pytest.mark.parametrize("checked_matches", [1, 2])
+async def test_retry_an_unsaved_add_checks_current_items(
+    hass: HomeAssistant, action_client: ItemActionsClient, checked_matches: int
+) -> None:
+    """Use current checked matches when the pending item never reached AnyList."""
+    request = {"name": "Salmon", "stores": ["Fish Market"]}
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=TimeoutError),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "todo_mutation_failed"
+
+    shopping_list = action_client.lists[0]
+    matches = [
+        fake_item(f"salmon-{index}", "Salmon", quantity="2", is_checked=True)
+        for index in range(checked_matches)
+    ]
+    shopping_list.items.extend(matches)
+    await _reload_client(hass, action_client)
+
+    if checked_matches == 1:
+        await _call(hass, "add_item", **request)
+        [item] = matches
+        assert (item.is_checked, item.store_ids, item.quantity) == (False, ["market"], "2")
+    else:
+        with pytest.raises(ServiceValidationError) as exc:
+            await _call(hass, "add_item", **request)
+        assert exc.value.translation_key == "ambiguous_todo_item"
+        assert all(item.is_checked and not item.store_ids for item in matches)
+    assert shopping_list.items[1:] == matches
+
+
 async def test_retry_detects_deletion_during_pending_save(
     hass: HomeAssistant, action_client: ItemActionsClient
 ) -> None:

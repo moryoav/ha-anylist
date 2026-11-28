@@ -6,6 +6,7 @@
   `anylist.update_item`. Expose the available stores and each item's store
   assignments on the list's to-do entity.
 - Create a store and its matching AnyList filter with `anylist.create_store`.
+- Reuse matching checked items when retrying an add that did not save the item.
 
 ## 0.13.0 - 2026-11-11
 

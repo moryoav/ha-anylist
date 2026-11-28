@@ -402,16 +402,17 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                         creation_key = name_key
                         item_id = None
 
-            if item_id is None:
-                matches = [
-                    item for item in self.shopping_list.items
-                    if item.is_checked and item.name.lower() == name.lower()
-                ]
-                if len(matches) > 1:
-                    raise ServiceValidationError(
-                        translation_domain=DOMAIN,
-                        translation_key="ambiguous_todo_item",
-                    )
+            matches = [
+                item for item in self.shopping_list.items
+                if item.is_checked and item.name.lower() == name.lower()
+            ]
+            if len(matches) > 1:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="ambiguous_todo_item",
+                )
+            if matches:
+                item_id = None
             await self._async_create_item(
                 TodoItem(summary=name, description=notes),
                 quantity,
