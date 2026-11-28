@@ -327,6 +327,40 @@ async def test_ambiguous_add_does_not_choose_the_first_set(hass, category_client
     assert not any(n.startswith("add_item") for n, _ in category_client.calls)
 
 
+@pytest.mark.parametrize("removed", [False, True])
+async def test_add_retry_rejects_a_category_that_changed(hass, category_client, removed):
+    """Revalidate the category before restoring stores or reopening an item."""
+    shopping_list = category_client.lists[0]
+    shopping_list.stores["costco"] = "Costco"
+    original_add = category_client.add_item_to_category
+
+    def add_without_stores(*args):
+        """Simulate a successful category assignment with a partial store write."""
+        item = original_add(*args)
+        item.store_ids = []
+        return item
+
+    selector = {"category_id": "tools-a"} if removed else {"category": "Workshop Supplies"}
+    data = {"name": "Tape", "stores": ["Costco"], **selector}
+    with (
+        patch.object(category_client, "add_item_to_category", side_effect=add_without_stores),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await call(hass, "add_item", **data)
+    assert exc.value.translation_key == "item_stores_unconfirmed"
+    item = shopping_list.items[-1]
+    item.is_checked = True
+    if removed:
+        shopping_list.categories.pop(1)
+    else:
+        shopping_list.categories[3].name = "Workshop Supplies"
+
+    with pytest.raises(ServiceValidationError) as exc:
+        await call(hass, "add_item", **data)
+    assert exc.value.translation_key == ("category_not_found" if removed else "category_ambiguous")
+    assert item.is_checked and not item.store_ids
+
+
 @pytest.mark.parametrize("with_fields", [False, True])
 async def test_reuse_applies_explicit_category_and_preserves_metadata(
     hass, category_client, with_fields

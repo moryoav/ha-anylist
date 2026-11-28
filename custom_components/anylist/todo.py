@@ -346,6 +346,19 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         async with self._item_action_lock:
             await self._async_refresh_list()
             store_ids = self._resolve_store_ids(stores)
+            selected = None
+            if any(value is not None for value in (category, category_id, category_set_id)):
+                try:
+                    selected = select_category(
+                        self.shopping_list,
+                        name=category,
+                        category_id=category_id,
+                        category_set_id=category_set_id,
+                    )
+                except CategorySelectionError as err:
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN, translation_key=err.reason
+                    ) from err
             creation_key = None
             creation_aliases: tuple[str, ...] = ()
             item_id = None
@@ -421,9 +434,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             await self._async_create_item(
                 TodoItem(summary=name, description=notes),
                 quantity,
-                category=category,
-                category_id=category_id,
-                category_set_id=category_set_id,
+                selected=selected,
                 store_ids=store_ids,
                 creation_key=creation_key,
                 creation_aliases=creation_aliases,
@@ -717,28 +728,13 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         item: TodoItem,
         quantity: str | None = None,
         *,
-        category: str | None = None,
-        category_id: str | None = None,
-        category_set_id: str | None = None,
+        selected: ListCategory | None = None,
         store_ids: list[str] | None = None,
         creation_key: str | None = None,
         creation_aliases: tuple[str, ...] = (),
         item_id: str | None = None,
     ) -> None:
-        """Use the list's settings and apply stores to new or reused items."""
-        selected = None
-        if any(value is not None for value in (category, category_id, category_set_id)):
-            try:
-                selected = select_category(
-                    self.shopping_list,
-                    name=category,
-                    category_id=category_id,
-                    category_set_id=category_set_id,
-                )
-            except CategorySelectionError as err:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key=err.reason
-                ) from err
+        """Create or reuse an item with a resolved category and optional stores."""
         # Check for existing checked-off item with same name (case insensitive)
         existing_item = (
             self._find_checked_item_by_name(item.summary)
