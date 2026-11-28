@@ -420,6 +420,91 @@ async def test_add_retry_applies_the_current_explicit_category(
     assert any(op == "update_item_category" for op, _ in category_client.calls) == category_changed
 
 
+@pytest.mark.parametrize(
+    ("name", "method"),
+    [("Tape", "add_item_to_category"), ("Original", "update_item_category")],
+)
+async def test_store_aware_add_requires_category_readback(hass, category_client, name, method):
+    """Retain the item identity when the category write is unconfirmed."""
+    shopping_list = category_client.lists[0]
+    shopping_list.stores["costco"] = "Costco"
+    original_item = shopping_list.items[0]
+    original_assignments = original_item.category_assignments
+    save = getattr(category_client, method)
+
+    def save_only_stores(*args, **kwargs):
+        """Apply all fields except the explicit category."""
+        result = save(*args, **kwargs)
+        if result is None:
+            original_item.category_assignments = original_assignments
+            original_item.category_assignment = original_assignments[0]
+        else:
+            result.category_assignments = []
+            result.category_assignment = None
+            result.category = None
+        return result
+
+    data = {"name": name, "category": "Workshop Supplies", "stores": ["Costco"]}
+    with (
+        patch.object(category_client, method, side_effect=save_only_stores),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await call(hass, "add_item", **data)
+    assert exc.value.translation_key == "item_category_unconfirmed"
+    item = next(item for item in shopping_list.items if item.name == name)
+    assert item.store_ids == ["costco"]
+    if name == "Original":
+        assert item.is_checked
+    else:
+        [entry] = hass.config_entries.async_entries(DOMAIN)
+        store = entry.runtime_data.sync_store
+        [record] = (await store._pending_creations.async_load()).values()
+        assert record["values"] == [item.id]
+        assert record["observed_ids"] == [item.id]
+
+    await call(hass, "add_item", **data)
+    assert [other for other in shopping_list.items if other.name == name] == [item]
+    assert not item.is_checked
+    assert any(
+        assignment.category_group_id == "set-a" and assignment.category_id == "tools-a"
+        for assignment in item.category_assignments
+    )
+
+
+async def test_checked_reuse_rejects_rebound_category_before_uncheck(hass, category_client):
+    """Recheck the actual category assignment after saving the uncheck retry."""
+    shopping_list = category_client.lists[0]
+    shopping_list.stores["costco"] = "Costco"
+    [item] = shopping_list.items
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    sync_store = entry.runtime_data.sync_store
+    save = sync_store.async_set_pending_creation
+
+    async def save_then_rebind(*args, **kwargs):
+        """Publish a newer category catalog before unchecking begins."""
+        await save(*args, **kwargs)
+        shopping_list.categories[1].name = "Former Workshop Supplies"
+        shopping_list.categories[2].name = "Workshop Supplies"
+        await entry.runtime_data.coordinator.async_refresh()
+
+    data = {"name": "Original", "category": "Workshop Supplies", "stores": ["Costco"]}
+    with (
+        patch.object(sync_store, "async_set_pending_creation", side_effect=save_then_rebind),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await call(hass, "add_item", **data)
+    assert exc.value.translation_key == "item_category_unconfirmed"
+    assert item.is_checked
+
+    await call(hass, "add_item", **data)
+    assert shopping_list.items == [item]
+    assert not item.is_checked
+    assert any(
+        assignment.category_group_id == "set-a" and assignment.category_id == "other-a"
+        for assignment in item.category_assignments
+    )
+
+
 @pytest.mark.parametrize("with_fields", [False, True])
 async def test_reuse_applies_explicit_category_and_preserves_metadata(
     hass, category_client, with_fields

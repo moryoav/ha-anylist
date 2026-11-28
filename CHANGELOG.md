@@ -24,6 +24,7 @@
 - Validate explicit categories against the current list before creating or
   reopening items with stores.
 - Apply the requested category to a retried item if its assignment differs.
+- Confirm explicit categories before completing store-aware additions.
 - Reject stale store selections if a name changes during action preparation.
 - Validate store names against the client snapshot used for item updates.
 

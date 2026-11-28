@@ -677,6 +677,32 @@ async def test_retry_rejects_a_renamed_item(
     assert (added.name, added.is_checked, added.store_ids) == ("Salmon", False, ["market"])
 
 
+async def test_checked_reuse_rejects_rename_during_pending_save(
+    hass: HomeAssistant, action_client: ItemActionsClient
+) -> None:
+    """Check the current item name before reopening a checked match."""
+    [item] = action_client.lists[0].items
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    sync_store = entry.runtime_data.sync_store
+    save = sync_store.async_set_pending_creation
+
+    async def save_then_rename(key: str, values: list[str] | None, **kwargs: Any) -> None:
+        """Publish the rename during the save of the pending uncheck."""
+        await save(key, values, **kwargs)
+        if values is not None:
+            item.name = "Cheese"
+            await entry.runtime_data.coordinator.async_refresh()
+
+    with (
+        patch.object(sync_store, "async_set_pending_creation", side_effect=save_then_rename),
+        pytest.raises(ServiceValidationError) as exc,
+    ):
+        await _call(hass, "add_item", name="Milk", stores=["Fish Market"])
+    assert exc.value.translation_key == "item_retry_name_changed"
+    assert item.name == "Cheese" and item.is_checked
+    assert all(operation != "uncheck_item" for operation, _ in action_client.calls)
+
+
 async def test_retry_detects_deletion_during_pending_save(
     hass: HomeAssistant, action_client: ItemActionsClient
 ) -> None:
