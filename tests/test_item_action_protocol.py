@@ -115,6 +115,67 @@ def test_add_item_sends_store_ids_on_the_new_item() -> None:
     assert (new_item.id, new_item.store_ids) == (parsed.id, parsed.store_ids)
 
 
+@pytest.mark.parametrize("categorized", [False, True])
+@pytest.mark.parametrize(
+    ("store_names", "store_ids", "catalog", "accepted"),
+    [
+        (None, [], [], True),
+        ([], [], [], True),
+        (["Market"], ["market"], [("market", "Market")], True),
+        (["Market"], ["market"], [("market", "Old Name"), ("new", "Market")], False),
+        (["Market"], ["market"], [("market", "Market"), ("duplicate", "Market")], False),
+        (["Market"], ["market"], [], False),
+    ],
+)
+def test_add_item_checks_store_names_against_its_fresh_snapshot(
+    categorized, store_names, store_ids, catalog, accepted
+) -> None:
+    """Verify the current store mapping under the account lock before creating an item."""
+    client = _client()
+    metadata = api._field_string(1, "list-1") + b"".join(
+        api._field_message(
+            9, api._field_string(1, identifier) + api._field_string(4, name)
+        )
+        for identifier, name in catalog
+    )
+    reads = []
+    posts = []
+
+    def read_lists(name: str, *, force_refresh: bool = False) -> bytes:
+        """Return the latest store catalog under the mutation's lock."""
+        assert client._sync.gate.lock._is_owned()
+        reads.append((name, force_refresh))
+        return api._field_message(6, metadata)
+
+    def capture_post(endpoint: str, payload: bytes) -> None:
+        """Capture the write while the account lock remains held."""
+        assert client._sync.gate.lock._is_owned()
+        posts.append((endpoint, payload))
+
+    client._read_resource = read_lists
+    client.post = capture_post
+    add = client.add_item_with_details
+    args = ("list-1", "Milk")
+    if categorized:
+        add = client.add_item_to_category
+        args += (api.ListCategory("dairy", "list-1", "main", "Dairy", "dairy"),)
+
+    if accepted:
+        item = add(*args, store_ids=store_ids, store_names=store_names)
+        [(endpoint, payload)] = posts
+        assert endpoint == "data/shopping-lists/update"
+        operation = api._parse_fields(api._first_value(api._parse_fields(payload), 1))
+        raw_item = api._parse_fields(api._first_value(operation, 6))
+        assert api._all_values(raw_item, 16) == [identifier.encode() for identifier in store_ids]
+        assert item.store_ids == store_ids
+    else:
+        with pytest.raises(api.AnyListStoreSelectionChangedError):
+            add(*args, store_ids=store_ids, store_names=store_names)
+        assert posts == []
+
+    assert reads == ([("lists", True)] if store_names else [])
+
+
 def test_create_store_appends_store_and_filter_in_one_request() -> None:
     """Encode the app's v2 operations and keep the two sort orders independent."""
     client = _client()

@@ -230,6 +230,7 @@ class FakeAnyListClient:
         at_top: bool = False,
         store_ids: Sequence[str] = (),
         item_id: str | None = None,
+        store_names: Sequence[str] | None = None,
     ) -> Any:
         """Record adding a detailed todo item."""
         self.calls.append(

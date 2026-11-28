@@ -1151,8 +1151,9 @@ async def test_retry_distinguishes_filter_edits_from_a_failed_readback(
     assert [op for op, _ in action_client.calls].count("create_store") == 1
 
 
-async def test_update_item_checks_store_mapping_at_client_read(
-    hass: HomeAssistant, action_client: ItemActionsClient
+@pytest.mark.parametrize("action", ["add_item", "update_item"])
+async def test_item_write_checks_store_mapping_at_client_read(
+    hass: HomeAssistant, action_client: ItemActionsClient, action: str
 ) -> None:
     """Reject the service call before sending any fields for a remapped store name."""
     client = wire.AnyListClient(
@@ -1167,13 +1168,17 @@ async def test_update_item_checks_store_mapping_at_client_read(
     )
     fresh = wire._field_message(1, list_id + wire._field_message(4, item))
     fresh += wire._field_message(6, metadata)
+    if action == "add_item":
+        target, method = {"name": "Salmon"}, "add_item_with_details"
+    else:
+        target, method = {"item": "item-1"}, "update_item_details"
     with (
         patch.object(client, "_read_resource", return_value=fresh),
         patch.object(client, "post") as post,
-        patch.object(action_client, "update_item_details", side_effect=client.update_item_details),
+        patch.object(action_client, method, side_effect=getattr(client, method)),
         pytest.raises(ServiceValidationError) as exc,
     ):
-        await _call(hass, "update_item", item="item-1", quantity="7", stores="Fish Market")
+        await _call(hass, action, **target, quantity="7", stores="Fish Market")
     assert exc.value.translation_key == "store_selection_changed"
     post.assert_not_called()
 

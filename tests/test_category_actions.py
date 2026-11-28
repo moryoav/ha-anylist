@@ -37,7 +37,7 @@ class CategoryClient(FakeAnyListClient):
 
     def add_item_to_category(
         self, list_id, name, category, quantity=None, details=None, at_top=False,
-        store_ids=(), item_id=None,
+        store_ids=(), item_id=None, store_names=None,
     ):
         """Apply an exact per-set category to a newly created server item."""
         self.calls.append(

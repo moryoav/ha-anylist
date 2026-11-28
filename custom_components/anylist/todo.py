@@ -917,6 +917,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 at_top,
                 store_ids or (),
                 item_id,
+                store_names,
             )
         else:
             category_resolution = resolve_category_for_item(
@@ -958,6 +959,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 at_top,
                 store_ids or (),
                 item_id,
+                store_names,
             )
         await self._async_refresh_list()
         try:

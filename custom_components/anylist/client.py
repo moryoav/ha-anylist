@@ -730,6 +730,31 @@ def _list_store_names(
     }
 
 
+def _check_list_store_selection(
+    fields: dict[int, list[tuple[int, Any]]],
+    list_id: str,
+    store_ids: Sequence[str] | None,
+    store_names: Sequence[str],
+) -> None:
+    """Require each submitted store name to match its selected ID in this snapshot."""
+    stores = {}
+    for raw in _all_values(fields, 6):
+        if not isinstance(raw, bytes):
+            continue
+        metadata = _parse_fields(raw)
+        if _first_string(metadata, 1) == list_id:
+            stores = _list_store_names(metadata, list_id)
+            break
+    matches = [
+        [identifier for identifier, name in stores.items() if name == requested]
+        for requested in dict.fromkeys(store_names)
+    ]
+    if matches != [[identifier] for identifier in store_ids or ()]:
+        raise AnyListStoreSelectionChangedError(
+            "The selected stores changed before writing the item"
+        )
+
+
 def _parse_shopping_list(data: bytes) -> ShoppingList | None:
     """Parse a PBShoppingList."""
     fields = _parse_fields(data)
@@ -1762,8 +1787,12 @@ class AnyListClient:
         at_top: bool = False,
         store_ids: Sequence[str] = (),
         item_id: str | None = None,
+        store_names: Sequence[str] | None = None,
     ) -> ListItem:
-        """Add an item with details and stores at the requested position."""
+        """Add an item after confirming any supplied store selection."""
+        if store_names is not None and (store_names or store_ids):
+            fields = _parse_fields(self._read_resource("lists", force_refresh=True))
+            _check_list_store_selection(fields, list_id, store_ids, store_names)
         operation, item = self._build_item_add(
             list_id,
             name,
@@ -1788,6 +1817,7 @@ class AnyListClient:
         at_top: bool = False,
         store_ids: Sequence[str] = (),
         item_id: str | None = None,
+        store_names: Sequence[str] | None = None,
     ) -> ListItem:
         """Create an item with an exact per-set category and optional stores."""
         if category.list_id != list_id:
@@ -1802,6 +1832,7 @@ class AnyListClient:
             at_top,
             store_ids,
             item_id,
+            store_names,
         )
 
     @_serialized
@@ -2107,22 +2138,7 @@ class AnyListClient:
         if response:
             fields = _parse_fields(response)
             if store_names is not None:
-                stores = {}
-                for raw in _all_values(fields, 6):
-                    if not isinstance(raw, bytes):
-                        continue
-                    metadata = _parse_fields(raw)
-                    if _first_string(metadata, 1) == list_id:
-                        stores = _list_store_names(metadata, list_id)
-                        break
-                matches = [
-                    [identifier for identifier, name in stores.items() if name == requested]
-                    for requested in dict.fromkeys(store_names)
-                ]
-                if matches != [[identifier] for identifier in store_ids or ()]:
-                    raise AnyListStoreSelectionChangedError(
-                        "The selected stores changed before updating the item"
-                    )
+                _check_list_store_selection(fields, list_id, store_ids, store_names)
             for raw_list in _all_values(fields, 1) + _all_values(fields, 2):
                 if not isinstance(raw_list, bytes):
                     continue
