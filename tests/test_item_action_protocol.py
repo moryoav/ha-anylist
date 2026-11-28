@@ -327,3 +327,62 @@ def test_update_item_checks_store_names_against_its_fresh_snapshot(
             update(*args, quantity="4", store_ids=store_ids, store_names=store_names)
         assert posts == []
     assert reads == [("lists", True)]
+
+
+@pytest.mark.parametrize("mutation", ["details", "category", "uncheck"])
+@pytest.mark.parametrize("expected_item_name", [None, "bREAD", "Milk"])
+def test_guarded_item_write_uses_its_fresh_item_name(mutation, expected_item_name) -> None:
+    """Reject an item renamed on the wire and preserve unguarded reads."""
+    client = _client()
+    raw_item = api._field_string(1, "item-1") + api._field_string(4, "Bread")
+    lists = api._field_message(
+        1, api._field_string(1, "list-1") + api._field_message(4, raw_item)
+    )
+    reads = []
+    posts = []
+
+    def read_lists(name: str, *, force_refresh: bool = False) -> bytes:
+        """Return an item under the account lock used for the guarded write."""
+        assert client._sync.gate.lock._is_owned()
+        reads.append((name, force_refresh))
+        return lists
+
+    def capture_post(endpoint: str, payload: bytes) -> None:
+        """Capture the write while the account lock is held."""
+        assert client._sync.gate.lock._is_owned()
+        posts.append((endpoint, payload))
+
+    client._read_resource = read_lists
+    client.post = capture_post
+    args = ("list-1", "item-1")
+    kwargs = {"expected_item_name": expected_item_name}
+    if mutation == "details":
+        method = client.update_item_details
+        kwargs["quantity"] = "2"
+        handler_id = "set-list-item-quantity-v2"
+    elif mutation == "category":
+        method = client.update_item_category
+        args += (api.ListCategory("dairy", "list-1", "group", "Dairy", "dairy"),)
+        handler_id = "update-list-item-category-assignment"
+    else:
+        method = client.uncheck_item
+        handler_id = "set-list-item-checked"
+
+    if expected_item_name == "Milk":
+        with pytest.raises(api.AnyListItemNameChangedError):
+            method(*args, **kwargs)
+        assert posts == []
+    else:
+        method(*args, **kwargs)
+        [(endpoint, payload)] = posts
+        assert endpoint == "data/shopping-lists/update"
+        [raw_operation] = api._all_values(api._parse_fields(payload), 1)
+        operation = api._parse_fields(raw_operation)
+        metadata = api._parse_fields(api._first_value(operation, 1))
+        assert api._first_string(metadata, 2) == handler_id
+        assert api._first_string(operation, 3) == "item-1"
+
+    if mutation == "category" or expected_item_name is not None:
+        assert reads == [("lists", True)]
+    else:
+        assert reads == []

@@ -91,6 +91,10 @@ class AnyListStoreSelectionChangedError(AnyListError):
     """Raised when submitted store names no longer identify the expected stores."""
 
 
+class AnyListItemNameChangedError(AnyListError):
+    """Raised when an item no longer matches its pending add's name."""
+
+
 class AnyListCollectionError(AnyListError):
     """A collection selection or membership update could not be confirmed."""
 
@@ -1939,23 +1943,26 @@ class AnyListClient:
         original_details: str | None = None,
         store_ids: Sequence[str] | None = None,
         store_names: Sequence[str] | None = None,
+        expected_item_name: str | None = None,
     ) -> None:
         """Change supplied quantity, notes, or store membership in one request.
 
         Empty strings clear quantity or notes. An empty sequence clears stores.
         When supplied, store names must still identify the requested store IDs.
+        A supplied item name guards retry writes against a concurrent rename.
         Use the web app's field-specific operations to preserve other item data.
         """
         operations = self._item_detail_operations(
             list_id, item_id, quantity, details, original_details
         )
-        if store_ids is not None:
-            item = _parse_fields(
-                self._find_raw_list_item(list_id, item_id, store_ids, store_names)
+        if store_ids is not None or expected_item_name is not None:
+            item = self._find_raw_list_item(
+                list_id, item_id, store_ids, store_names, expected_item_name
             )
-            operations.extend(
-                self._item_store_operations(list_id, item_id, item, store_ids)
-            )
+            if store_ids is not None:
+                operations.extend(
+                    self._item_store_operations(list_id, item_id, _parse_fields(item), store_ids)
+                )
         if operations:
             self.post("data/shopping-lists/update", _pb_list_operation_list(operations))
 
@@ -2031,6 +2038,7 @@ class AnyListClient:
         original_details: str | None = None,
         store_ids: Sequence[str] | None = None,
         store_names: Sequence[str] | None = None,
+        expected_item_name: str | None = None,
     ) -> None:
         """Change one category assignment and any other supplied item fields.
 
@@ -2038,11 +2046,14 @@ class AnyListClient:
         update-list-item-category-assignment handler. Retain all unknown fields
         and all other sets' assignments instead of rebuilding a partial item.
         When supplied, store names must still identify the requested store IDs.
+        A supplied item name guards retry writes against a concurrent rename.
         """
         if category.list_id != list_id:
             raise AnyListError("The selected category belongs to another list")
         item = _parse_fields(
-            self._find_raw_list_item(list_id, item_id, store_ids, store_names)
+            self._find_raw_list_item(
+                list_id, item_id, store_ids, store_names, expected_item_name
+            )
         )
         assignment = _pb_list_item_category_assignment(_assignment_for_category(category))
         assert assignment is not None
@@ -2089,8 +2100,9 @@ class AnyListClient:
         item_id: str,
         store_ids: Sequence[str] | None = None,
         store_names: Sequence[str] | None = None,
+        expected_item_name: str | None = None,
     ) -> bytes:
-        """Read the item protobuf and check any store selection in the same snapshot."""
+        """Read the item protobuf and validate any expected names in that snapshot."""
         response = self._read_resource("lists", force_refresh=True)
         if response:
             fields = _parse_fields(response)
@@ -2118,11 +2130,19 @@ class AnyListClient:
                 if _first_string(shopping_list, 1) != list_id:
                     continue
                 for raw_item in _all_values(shopping_list, 4):
+                    if not isinstance(raw_item, bytes):
+                        continue
+                    item = _parse_fields(raw_item)
+                    if _first_string(item, 1) != item_id:
+                        continue
                     if (
-                        isinstance(raw_item, bytes)
-                        and _first_string(_parse_fields(raw_item), 1) == item_id
+                        expected_item_name is not None
+                        and (_first_string(item, 4) or "").lower() != expected_item_name.lower()
                     ):
-                        return raw_item
+                        raise AnyListItemNameChangedError(
+                            "The item was renamed before the pending update"
+                        )
+                    return raw_item
         raise AnyListNotFoundError("The AnyList item was not found before updating it")
 
     @_serialized
@@ -2253,8 +2273,13 @@ class AnyListClient:
         """Check off a list item."""
         self._set_item_checked(list_id, item_id, True)
 
-    def uncheck_item(self, list_id: str, item_id: str) -> None:
-        """Uncheck a list item."""
+    @_serialized
+    def uncheck_item(
+        self, list_id: str, item_id: str, expected_item_name: str | None = None
+    ) -> None:
+        """Uncheck a list item, optionally guarding an interrupted add's name."""
+        if expected_item_name is not None:
+            self._find_raw_list_item(list_id, item_id, expected_item_name=expected_item_name)
         self._set_item_checked(list_id, item_id, False)
 
     def delete_item(self, list_id: str, item_id: str) -> None:

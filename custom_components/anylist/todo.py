@@ -29,6 +29,7 @@ from .category_catalog import (
     serialize_categories,
 )
 from .client import (
+    AnyListItemNameChangedError,
     AnyListStoreExistsError,
     AnyListStoreSelectionChangedError,
     ListCategory,
@@ -392,13 +393,16 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                         )
                         if category_change is not None or set(saved.store_ids) != set(store_ids):
                             await self._async_update_item_fields(
-                                saved, None, None, category_change, store_ids, stores
+                                saved, None, None, category_change, store_ids, stores,
+                                expected_item_name=name, rename_retry_key=creation_key,
                             )
                             await self._async_refresh_after_mutation(item_id, store_ids)
                             saved = await self._async_get_retry_item(item_id, name, creation_key)
                             self._confirm_item_category(item_id, category, category_id, category_set_id)
                         if saved.is_checked:
-                            await self._async_uncheck_reused_item(item_id, store_ids)
+                            await self._async_uncheck_reused_item(
+                                item_id, store_ids, name=name, creation_key=creation_key
+                            )
                             self._confirm_item_category(item_id, category, category_id, category_set_id)
                         await sync_store.async_finish_pending_creation(creation_key)
                         return
@@ -790,6 +794,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         category: ListCategory | None,
         store_ids: list[str] | None,
         store_names: list[str] | None,
+        *,
+        expected_item_name: str | None = None,
+        rename_retry_key: str | None = None,
     ) -> None:
         """Apply supplied details and stores, optionally with a category change."""
         if category is not None:
@@ -804,6 +811,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 current.details,
                 store_ids,
                 store_names,
+                expected_item_name,
+                rename_retry_key=rename_retry_key,
             )
             return
         await self._async_call_client(
@@ -816,6 +825,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             current.details,
             store_ids,
             store_names,
+            expected_item_name,
+            rename_retry_key=rename_retry_key,
         )
 
     async def _async_create_item(
@@ -854,7 +865,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     if candidate.id == existing_item.uid
                 )
                 await self._async_update_item_fields(
-                    current, quantity, item.description, selected, store_ids, store_names
+                    current, quantity, item.description, selected, store_ids, store_names,
+                    expected_item_name=item.summary if creation_key is not None else None,
+                    rename_retry_key=creation_key,
                 )
                 if store_ids is not None:
                     # Keep the checked item available for retry until stores are saved.
@@ -872,7 +885,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 )
                 await self._async_get_retry_item(existing_item.uid, item.summary, creation_key)
                 self._confirm_item_category(existing_item.uid, category, category_id, category_set_id)
-            await self._async_uncheck_reused_item(existing_item.uid, store_ids)
+            await self._async_uncheck_reused_item(
+                existing_item.uid, store_ids, name=item.summary, creation_key=creation_key
+            )
             if creation_key is not None and existing_item.uid is not None:
                 self._confirm_item_category(existing_item.uid, category, category_id, category_set_id)
                 await sync_store.async_finish_pending_creation(creation_key)
@@ -965,13 +980,18 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             await sync_store.async_finish_pending_creation(creation_key, observed_ids=(created.id,))
 
     async def _async_uncheck_reused_item(
-        self, item_id: str | None, store_ids: list[str] | None
+        self, item_id: str | None, store_ids: list[str] | None, *,
+        name: str, creation_key: str | None,
     ) -> None:
         """Make a reused item active and confirm it for store-aware actions."""
+        retry_args = (name,) if creation_key is not None else ()
         await self._async_call_client(
-            "uncheck reused todo item", self._client.uncheck_item, self._list_id, item_id
+            "uncheck reused todo item", self._client.uncheck_item, self._list_id, item_id,
+            *retry_args, rename_retry_key=creation_key,
         )
         await self._async_refresh_after_mutation(item_id, store_ids)
+        if creation_key is not None and item_id is not None:
+            await self._async_get_retry_item(item_id, name, creation_key)
         if store_ids is not None and not any(
             item.id == item_id and not item.is_checked
             for item in self.shopping_list.items
@@ -1101,7 +1121,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 translation_domain=DOMAIN, translation_key="item_stores_unconfirmed"
             )
 
-    async def _async_call_client(self, action: str, func, *args) -> Any:
+    async def _async_call_client(
+        self, action: str, func, *args, rename_retry_key: str | None = None
+    ) -> Any:
         """Run a todo mutation with logging and timeout protection."""
         _LOGGER.debug("AnyList todo mutation started: %s", action)
         try:
@@ -1118,6 +1140,13 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         except AnyListStoreSelectionChangedError as err:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="store_selection_changed"
+            ) from err
+        except AnyListItemNameChangedError as err:
+            if rename_retry_key is not None:
+                sync_store = self._config_entry.runtime_data.sync_store
+                await sync_store.async_set_pending_creation(rename_retry_key, None)
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="item_retry_name_changed"
             ) from err
         except Exception as err:
             _LOGGER.warning("AnyList todo mutation failed: %s: %s", action, err)

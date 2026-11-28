@@ -69,6 +69,7 @@ class ItemActionsClient(FakeAnyListClient):
         original_details: str | None = None,
         store_ids: list[str] | None = None,
         store_names: list[str] | None = None,
+        expected_item_name: str | None = None,
     ) -> None:
         """Apply supplied fields only, retaining everything else on the item."""
         self.calls.append(
@@ -93,7 +94,9 @@ class ItemActionsClient(FakeAnyListClient):
         if self.fail_after_write:
             self.fail_reads = True
 
-    def uncheck_item(self, list_id: str, item_id: str) -> None:
+    def uncheck_item(
+        self, list_id: str, item_id: str, expected_item_name: str | None = None
+    ) -> None:
         """Uncheck the server item without modifying older snapshots."""
         super().uncheck_item(list_id, item_id)
         next(
@@ -677,6 +680,67 @@ async def test_retry_rejects_a_renamed_item(
     assert (added.name, added.is_checked, added.store_ids) == ("Salmon", False, ["market"])
 
 
+@pytest.mark.parametrize("phase", ["repair", "uncheck", "uncheck_readback"])
+async def test_retry_rejects_rename_seen_at_the_write_boundary(
+    hass: HomeAssistant, action_client: ItemActionsClient, phase: str
+) -> None:
+    """Surface a rename seen by the client or in the final uncheck readback."""
+    request = {"name": "Salmon", "stores": ["Fish Market"]}
+    original_add = action_client.add_item_with_details
+
+    def add_without_stores(*args: Any) -> Any:
+        """Save the item and leave it pending for store repair."""
+        saved = original_add(*args)
+        saved.store_ids = []
+        return saved
+
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=add_without_stores),
+        pytest.raises(HomeAssistantError),
+    ):
+        await _call(hass, "add_item", **request)
+    item = action_client.lists[0].items[-1]
+    if phase != "repair":
+        item.is_checked = True
+        item.store_ids = ["market"]
+
+    if phase == "uncheck_readback":
+        uncheck = action_client.uncheck_item
+
+        def uncheck_then_rename(list_id: str, item_id: str, expected_item_name: str) -> None:
+            """Publish a rename after the uncheck is sent."""
+            uncheck(list_id, item_id, expected_item_name)
+            item.name = "Chicken"
+
+        with patch.object(action_client, "uncheck_item", side_effect=uncheck_then_rename):
+            with pytest.raises(ServiceValidationError) as exc:
+                await _call(hass, "add_item", **request)
+    else:
+        client = wire.AnyListClient(
+            access_token="access", refresh_token="refresh", user_id="user-1",
+            is_premium_user=True, client_identifier="client-1",
+        )
+        list_id = wire._field_string(1, "list-1")
+        raw_item = wire._field_string(1, item.id) + wire._field_string(4, "Chicken")
+        metadata = list_id + wire._field_message(
+            9, wire._field_string(1, "market") + wire._field_string(4, "Fish Market")
+        )
+        fresh = wire._field_message(1, list_id + wire._field_message(4, raw_item))
+        fresh += wire._field_message(6, metadata)
+        method = "update_item_details" if phase == "repair" else "uncheck_item"
+        with (
+            patch.object(client, "_read_resource", return_value=fresh),
+            patch.object(client, "post") as post,
+            patch.object(action_client, method, side_effect=getattr(client, method)),
+            pytest.raises(ServiceValidationError) as exc,
+        ):
+            await _call(hass, "add_item", **request)
+        post.assert_not_called()
+    assert exc.value.translation_key == "item_retry_name_changed"
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    assert await entry.runtime_data.sync_store._pending_creations.async_load() == {}
+
+
 async def test_checked_reuse_rejects_rename_during_pending_save(
     hass: HomeAssistant, action_client: ItemActionsClient
 ) -> None:
@@ -766,9 +830,9 @@ async def test_retry_when_reused_item_was_unchecked_before_timeout(
     """Retry the original uncheck or reuse a current match if it was removed."""
     original_uncheck = action_client.uncheck_item
 
-    def uncheck_then_timeout(list_id: str, item_id: str) -> None:
+    def uncheck_then_timeout(list_id: str, item_id: str, expected_item_name: str | None = None) -> None:
         """Apply the uncheck, then simulate an interrupted response."""
-        original_uncheck(list_id, item_id)
+        original_uncheck(list_id, item_id, expected_item_name)
         raise TimeoutError("Item unchecked before the request timed out")
 
     with (

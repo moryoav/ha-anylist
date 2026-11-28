@@ -8,6 +8,7 @@
 - Create a store and its matching AnyList filter with `anylist.create_store`.
 - Reuse matching checked items when retrying an add that did not save the item.
 - Report a conflict when a pending item add targets an item renamed in AnyList.
+- Check the item name on the final client read before retry repairs or reopening.
 - Preserve valid filter edits on `create_store` retries and keep failed
   filter readbacks unconfirmed until the filter changes.
 - Refresh the store and filter catalog after loading a pending creation.

@@ -90,6 +90,7 @@ class CategoryClient(FakeAnyListClient):
         original_details=None,
         store_ids=None,
         store_names=None,
+        expected_item_name=None,
     ):
         """Change one assignment without touching metadata in the fake server."""
         self.calls.append(
@@ -122,7 +123,7 @@ class CategoryClient(FakeAnyListClient):
 
     def update_item_details(
         self, list_id, item_id, quantity=None, details=None, original_details=None,
-        store_ids=None, store_names=None,
+        store_ids=None, store_names=None, expected_item_name=None,
     ):
         """Model independent notes and quantity edits for concurrent calls."""
         self.calls.append(("update_item_details", (list_id, item_id)))
@@ -134,7 +135,7 @@ class CategoryClient(FakeAnyListClient):
         if store_ids is not None:
             item.store_ids = list(store_ids)
 
-    def uncheck_item(self, list_id, item_id):
+    def uncheck_item(self, list_id, item_id, expected_item_name=None):
         """Reuse a checked item without replacing its category assignments."""
         super().uncheck_item(list_id, item_id)
         next(
