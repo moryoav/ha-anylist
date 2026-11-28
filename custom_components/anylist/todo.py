@@ -373,12 +373,15 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                             creation_key, pending, aliases=creation_aliases
                         )
                         # Native to-do actions can delete the item during the save.
-                        items = getattr(self.shopping_list, "items", ())
+                        current_list = self.shopping_list
+                        items = getattr(current_list, "items", ())
                         saved = next(
                             (item for item in items if item.id == item_id),
                             None,
                         )
                         if saved is None:
+                            if current_list is not None:
+                                await sync_store.async_set_pending_creation(creation_key, None)
                             raise ServiceValidationError(
                                 translation_domain=DOMAIN, translation_key="todo_item_not_found"
                             )

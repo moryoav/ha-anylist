@@ -414,6 +414,16 @@ async def test_retry_detects_deletion_during_pending_save(
     assert exc.value.translation_key == "todo_item_not_found"
     assert all(item.id != added.id for item in shopping_list.items)
 
+    replacement = fake_item("replacement", "Salmon", quantity="3", is_checked=True)
+    shopping_list.items.append(replacement)
+    await _reload_client(hass, action_client)
+    await _call(hass, "add_item", name="Salmon", stores=["Fish Market"])
+    assert shopping_list.items[-1] is replacement
+    assert all(item.id != added.id for item in shopping_list.items)
+    assert (replacement.quantity, replacement.is_checked, replacement.store_ids) == (
+        "3", False, ["market"]
+    )
+
 
 @pytest.mark.parametrize("removed", [False, True])
 async def test_retry_when_reused_item_was_unchecked_before_timeout(
