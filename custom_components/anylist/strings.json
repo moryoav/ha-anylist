@@ -193,6 +193,9 @@
     "creation_state_save_failed": {
       "message": "Home Assistant could not save the information needed to retry this AnyList action."
     },
+    "creation_completion_save_failed": {
+      "message": "AnyList saved the change. Home Assistant could not record completion. Repeat the action once Home Assistant storage is writable."
+    },
     "item_retry_ambiguous": {
       "message": "More than one unfinished AnyList item addition matches this request."
     },

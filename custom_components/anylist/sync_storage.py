@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from hashlib import sha256
-import logging
 import math
 import time
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -24,16 +23,16 @@ from .sync import SyncGate
 
 _STORES = f"{DOMAIN}_sync_stores"
 _PENDING_CREATION_TTL = 24 * 60 * 60
-_LOGGER = logging.getLogger(__name__)
 
 
 class PendingCreation(TypedDict):
-    """An unfinished creation with its request keys, observed IDs, and expiry."""
+    """A creation attempt with its request keys, observed IDs, and expiry."""
 
     values: list[str]
     aliases: list[str]
     expires_at: float
     observed_ids: list[str]
+    completed: NotRequired[bool]
 
 
 class AnyListSyncStore:
@@ -60,10 +59,9 @@ class AnyListSyncStore:
             hass, 1, f"{DOMAIN}.pending_creations.{key}", private=True, atomic_writes=True
         )
         self._creation_lock = asyncio.Lock()
-        self._finished_creation_keys: set[str] = set()
 
     async def _async_load_pending_creations(self) -> dict[str, PendingCreation]:
-        """Drop expired records and give older records an initial expiry."""
+        """Drop completed and expired attempts and load older records."""
         records = await self._pending_creations.async_load() or {}
         now = time.time()
         default_expiry = now + _PENDING_CREATION_TTL
@@ -73,6 +71,8 @@ class AnyListSyncStore:
                 record = PendingCreation(
                     values=saved, aliases=[], expires_at=default_expiry, observed_ids=[]
                 )
+            elif saved.get("completed"):
+                continue
             else:
                 record = PendingCreation(
                     values=saved["values"],
@@ -83,11 +83,20 @@ class AnyListSyncStore:
             if record["expires_at"] > now:
                 active[key] = record
         if active != records:
-            await self._pending_creations.async_save(dict(active))
-        self._finished_creation_keys.intersection_update(active)
-        for key in self._finished_creation_keys:
-            active.pop(key)
+            await self._async_write_pending_creations(active)
         return active
+
+    async def _async_write_pending_creations(
+        self, records: dict[str, PendingCreation]
+    ) -> bool:
+        """Verify that a creation state change made it to Home Assistant storage."""
+        if self.hass.is_stopping:
+            return False
+        try:
+            await self._pending_creations.async_save(dict(records))
+            return await self._pending_creations.async_load() == records
+        except (HomeAssistantError, OSError):
+            return False
 
     async def async_get_pending_creation(self, key: str) -> PendingCreation | None:
         """Read an unfinished creation independently of the sync snapshots."""
@@ -139,26 +148,29 @@ class AnyListSyncStore:
                     )
             if previous == record:
                 return
-            updated: dict[str, PendingCreation | list[str]] = dict(records)
             if record is None:
-                updated.pop(key)
+                records.pop(key)
             else:
-                updated[key] = record
-            await self._pending_creations.async_save(updated)
-            if await self._pending_creations.async_load() != updated:
+                records[key] = record
+            if not await self._async_write_pending_creations(records):
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
                     translation_key="creation_state_save_failed",
                 )
-            self._finished_creation_keys.clear()
 
     async def async_finish_pending_creation(self, key: str) -> None:
-        """Forget a confirmed creation locally even if disk cleanup fails."""
-        try:
-            await self.async_set_pending_creation(key, None)
-        except (HomeAssistantError, OSError):
-            self._finished_creation_keys.add(key)
-            _LOGGER.warning("Could not remove a completed AnyList creation from storage")
+        """Remove a confirmed attempt or mark it complete for future processes."""
+        async with self._creation_lock:
+            records = await self._async_load_pending_creations()
+            record = records.pop(key, None)
+            if record is None or await self._async_write_pending_creations(records):
+                return
+            records[key] = {**record, "completed": True}
+            if not await self._async_write_pending_creations(records):
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="creation_completion_save_failed",
+                )
 
     async def async_remove_pending_creations(self) -> None:
         """Remove unfinished creations when the user removes the integration."""
