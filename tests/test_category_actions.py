@@ -361,6 +361,31 @@ async def test_add_retry_rejects_a_category_that_changed(hass, category_client, 
     assert item.is_checked and not item.store_ids
 
 
+@pytest.mark.parametrize("method", ["async_match_pending_creation", "async_set_pending_creation"])
+async def test_add_validates_categories_after_retry_storage(hass, category_client, method):
+    """Use a category snapshot published while the action was awaiting storage."""
+    shopping_list = category_client.lists[0]
+    shopping_list.stores["costco"] = "Costco"
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    sync_store = entry.runtime_data.sync_store
+    original = getattr(sync_store, method)
+
+    async def remove_category_during_storage(*args, **kwargs):
+        """Publish a category deletion before the action resumes."""
+        result = await original(*args, **kwargs)
+        shopping_list.categories.pop(1)
+        await entry.runtime_data.coordinator.async_refresh()
+        return result
+
+    with (
+        patch.object(sync_store, method, side_effect=remove_category_during_storage),
+        pytest.raises(ServiceValidationError) as exc,
+    ):
+        await call(hass, "add_item", name="Tape", category_id="tools-a", stores=["Costco"])
+    assert exc.value.translation_key == "category_not_found"
+    assert not any(action.startswith("add_item") for action, _ in category_client.calls)
+
+
 @pytest.mark.parametrize("with_fields", [False, True])
 async def test_reuse_applies_explicit_category_and_preserves_metadata(
     hass, category_client, with_fields

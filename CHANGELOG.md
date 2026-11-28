@@ -17,7 +17,8 @@
 - Report completed AnyList changes if Home Assistant storage becomes unreadable.
 - Preserve duplicate-store errors if a rejected retry cannot be cleared.
 - Recheck store names before writing to catch duplicates added on another device.
-- Validate explicit categories before resuming store-aware item additions.
+- Validate explicit categories against the current list before creating or
+  reopening items with stores.
 
 ## 0.13.0 - 2026-11-11
 

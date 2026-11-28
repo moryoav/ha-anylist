@@ -347,19 +347,6 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         async with self._item_action_lock:
             await self._async_refresh_list()
             store_ids = self._resolve_store_ids(stores)
-            selected = None
-            if any(value is not None for value in (category, category_id, category_set_id)):
-                try:
-                    selected = select_category(
-                        self.shopping_list,
-                        name=category,
-                        category_id=category_id,
-                        category_set_id=category_set_id,
-                    )
-                except CategorySelectionError as err:
-                    raise ServiceValidationError(
-                        translation_domain=DOMAIN, translation_key=err.reason
-                    ) from err
             creation_key = None
             creation_aliases: tuple[str, ...] = ()
             item_id = None
@@ -404,11 +391,14 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                             raise ServiceValidationError(
                                 translation_domain=DOMAIN, translation_key="todo_item_not_found"
                             )
+                        selected = self._resolve_item_category(category, category_id, category_set_id)
                         if set(saved.store_ids) != set(store_ids):
                             await self._async_update_item_fields(
                                 saved, None, None, None, store_ids
                             )
                             await self._async_refresh_after_mutation(item_id, store_ids)
+                            if selected is not None:
+                                self._resolve_item_category(category, category_id, category_set_id)
                         if any(
                             item.id == item_id and item.is_checked
                             for item in self.shopping_list.items
@@ -435,7 +425,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             await self._async_create_item(
                 TodoItem(summary=name, description=notes),
                 quantity,
-                selected=selected,
+                category=category,
+                category_id=category_id,
+                category_set_id=category_set_id,
                 store_ids=store_ids,
                 creation_key=creation_key,
                 creation_aliases=creation_aliases,
@@ -655,25 +647,29 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 )
             current = matches[0]
             store_ids = self._resolve_store_ids(stores)
-            selected = None
-            if any(
-                value is not None for value in (category, category_id, category_set_id)
-            ):
-                try:
-                    selected = select_category(
-                        self.shopping_list,
-                        name=category,
-                        category_id=category_id,
-                        category_set_id=category_set_id,
-                    )
-                except CategorySelectionError as err:
-                    raise ServiceValidationError(
-                        translation_domain=DOMAIN, translation_key=err.reason
-                    ) from err
+            selected = self._resolve_item_category(category, category_id, category_set_id)
             await self._async_update_item_fields(
                 current, quantity, notes, selected, store_ids
             )
             await self._async_refresh_after_mutation(current.id, store_ids)
+
+    def _resolve_item_category(
+        self, name: str | None, category_id: str | None, category_set_id: str | None
+    ) -> ListCategory | None:
+        """Resolve an explicit category against the current shopping list."""
+        if name is None and category_id is None and category_set_id is None:
+            return None
+        try:
+            return select_category(
+                self.shopping_list,
+                name=name,
+                category_id=category_id,
+                category_set_id=category_set_id,
+            )
+        except CategorySelectionError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key=err.reason
+            ) from err
 
     def _resolve_store_ids(self, names: list[str] | None) -> list[str] | None:
         """Resolve unique exact store names from the freshly loaded list."""
@@ -730,13 +726,16 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         item: TodoItem,
         quantity: str | None = None,
         *,
-        selected: ListCategory | None = None,
+        category: str | None = None,
+        category_id: str | None = None,
+        category_set_id: str | None = None,
         store_ids: list[str] | None = None,
         creation_key: str | None = None,
         creation_aliases: tuple[str, ...] = (),
         item_id: str | None = None,
     ) -> None:
-        """Create or reuse an item with a resolved category and optional stores."""
+        """Validate the category and apply stores to a new or reused item."""
+        selected = self._resolve_item_category(category, category_id, category_set_id)
         # Check for existing checked-off item with same name (case insensitive)
         existing_item = (
             self._find_checked_item_by_name(item.summary)
@@ -772,6 +771,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 await sync_store.async_set_pending_creation(
                     creation_key, [existing_item.uid, "uncheck"], aliases=creation_aliases
                 )
+                if selected is not None:
+                    self._resolve_item_category(category, category_id, category_set_id)
             await self._async_uncheck_reused_item(existing_item.uid, store_ids)
             if creation_key is not None and existing_item.uid is not None:
                 await sync_store.async_finish_pending_creation(creation_key)
@@ -784,6 +785,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             await sync_store.async_set_pending_creation(
                 creation_key, [item_id], aliases=creation_aliases
             )
+            if selected is not None:
+                selected = self._resolve_item_category(category, category_id, category_set_id)
 
         at_top = inserts_new_items_at_top(self.shopping_list)
         if selected is not None:
