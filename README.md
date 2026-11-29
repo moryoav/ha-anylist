@@ -197,7 +197,7 @@ action with a UID, and `todo.update_item` to uncheck the selected item if needed
 New items retain the normal category matching and **Insert New Items** behavior.
 
 To capture the exact item affected by `anylist.add_item`, set a response
-variable in your automation:
+variable in your automation and target one AnyList list.
 
 ```yaml
 action: anylist.add_item

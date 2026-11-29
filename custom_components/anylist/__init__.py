@@ -12,6 +12,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import (
+    EntityServiceResponse,
     HomeAssistant,
     ServiceCall,
     ServiceResponse,
@@ -21,11 +22,13 @@ from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     ConfigEntryNotReady,
     HomeAssistantError,
+    ServiceValidationError,
 )
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.service import (
+    async_handle_entity_calls,
+    async_register_batched_platform_entity_service,
     async_register_platform_entity_service,
-    remove_entity_service_fields,
 )
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -1121,10 +1124,19 @@ def _async_register_services(hass: HomeAssistant) -> None:
     )
 
 
-async def _async_add_item(entity: AnyListTodoEntity, call: ServiceCall) -> ServiceResponse:
-    """Require a confirmed active UID when the caller requests a response."""
-    return await entity.async_add_item(
-        **remove_entity_service_fields(call), confirm_active=call.return_response,
+async def _async_add_item(
+    entities: list[AnyListTodoEntity], call: ServiceCall
+) -> EntityServiceResponse:
+    """Confirm responses for one list and preserve ordinary multi-list calls."""
+    if call.return_response and len(entities) != 1:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="item_add_response_single_list"
+        )
+    data = {**call.data, "confirm_active": call.return_response}
+    return await async_handle_entity_calls(
+        "async_add_item",
+        [(entity, data) for entity in entities],
+        context=call.context,
     )
 
 
@@ -1132,7 +1144,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Set up the AnyList integration."""
     _async_register_services(hass)
     store_names_schema = vol.All(vol.Any([cv.string], cv.string), cv.ensure_list)
-    async_register_platform_entity_service(
+    async_register_batched_platform_entity_service(
         hass,
         DOMAIN,
         SERVICE_ADD_ITEM,

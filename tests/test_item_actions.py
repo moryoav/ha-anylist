@@ -413,6 +413,30 @@ async def test_add_item_still_works_without_requesting_a_response(
     assert action_client.lists[0].items[-1].name == "Bread"
 
 
+@pytest.mark.parametrize("target", [[ENTITY, "todo.anylist_hardware"], "all"])
+async def test_add_item_response_requires_one_resolved_list(
+    hass: HomeAssistant, action_client: ItemActionsClient, target: list[str] | str,
+) -> None:
+    """Reject response fan-out before writes and keep ordinary multi-list adds."""
+    action_client.lists.append(fake_list("list-2", "Hardware", items=[]))
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    await entry.runtime_data.coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get("todo.anylist_hardware") is not None
+    request = {"entity_id": target, "name": "Bread"}
+    with pytest.raises(ServiceValidationError) as error:
+        await hass.services.async_call(
+            DOMAIN, "add_item", request, blocking=True, return_response=True,
+        )
+    assert error.value.translation_key == "item_add_response_single_list"
+    assert not any(action.startswith("add_item") for action, _ in action_client.calls)
+
+    assert await hass.services.async_call(DOMAIN, "add_item", request, blocking=True) is None
+    assert {args[0] for action, args in action_client.calls if action == "add_item"} == {
+        "list-1", "list-2",
+    }
+
+
 async def test_add_item_with_stores(
     hass: HomeAssistant, action_client: ItemActionsClient
 ) -> None:
