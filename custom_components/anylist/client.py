@@ -1773,6 +1773,7 @@ class AnyListClient:
         at_top: bool = False,
         store_ids: Sequence[str] = (),
         item_id: str | None = None,
+        product_upc: str | None = None,
     ) -> tuple[bytes, ListItem]:
         """Build one add operation and its item without sending a request."""
         category_match_id = (
@@ -1792,6 +1793,7 @@ class AnyListClient:
             category_match_id=category_match_id,
             category_assignment=category_assignment,
             store_ids=store_ids,
+            product_upc=product_upc,
         )
         operation = _pb_list_operation(
             handler_id="add-shopping-list-item",
@@ -1817,6 +1819,7 @@ class AnyListClient:
             category=category_match_id,
             category_assignment=category_assignment,
             user_id=self._user_id,
+            product_upc=product_upc,
             category_assignments=[category_assignment] if category_assignment else [],
             store_ids=list(store_ids),
         )
@@ -1834,8 +1837,9 @@ class AnyListClient:
         store_ids: Sequence[str] = (),
         item_id: str | None = None,
         store_names: Sequence[str] | None = None,
+        product_upc: str | None = None,
     ) -> ListItem:
-        """Add an item after confirming any supplied store selection."""
+        """Add an item with an optional UPC after checking the store selection."""
         if store_names is not None and (store_names or store_ids):
             fields = _parse_fields(self._read_resource("lists", force_refresh=True))
             _check_list_store_selection(fields, list_id, store_ids, store_names)
@@ -1849,6 +1853,7 @@ class AnyListClient:
             at_top,
             store_ids,
             item_id,
+            product_upc,
         )
         self.post("data/shopping-lists/update", _pb_list_operation_list([operation]))
         return item
@@ -1864,8 +1869,9 @@ class AnyListClient:
         store_ids: Sequence[str] = (),
         item_id: str | None = None,
         store_names: Sequence[str] | None = None,
+        product_upc: str | None = None,
     ) -> ListItem:
-        """Create an item with an exact per-set category and optional stores."""
+        """Create an item with an exact category, optional stores, and a UPC."""
         if category.list_id != list_id:
             raise AnyListError("The selected category belongs to another list")
         return self.add_item_with_details(
@@ -1879,6 +1885,7 @@ class AnyListClient:
             store_ids,
             item_id,
             store_names,
+            product_upc,
         )
 
     @_serialized
@@ -2021,10 +2028,11 @@ class AnyListClient:
         store_ids: Sequence[str] | None = None,
         store_names: Sequence[str] | None = None,
         expected_item_name: str | None = None,
+        product_upc: str | None = None,
     ) -> None:
-        """Change supplied quantity, notes, or store membership in one request.
+        """Change supplied details, store membership, or UPC in one request.
 
-        Empty strings clear quantity or notes. An empty sequence clears stores.
+        Empty strings clear text fields. An empty sequence clears stores.
         When supplied, store names must still identify the requested store IDs.
         A supplied item name guards retry writes against a concurrent rename.
         Use the web app's field-specific operations to preserve other item data.
@@ -2032,14 +2040,17 @@ class AnyListClient:
         operations = self._item_detail_operations(
             list_id, item_id, quantity, details, original_details
         )
-        if store_ids is not None or expected_item_name is not None:
-            item = self._find_raw_list_item(
-                list_id, item_id, store_ids, store_names, expected_item_name
+        if any(value is not None for value in (store_ids, expected_item_name, product_upc)):
+            item = _parse_fields(
+                self._find_raw_list_item(
+                    list_id, item_id, store_ids, store_names, expected_item_name
+                )
             )
             if store_ids is not None:
                 operations.extend(
-                    self._item_store_operations(list_id, item_id, _parse_fields(item), store_ids)
+                    self._item_store_operations(list_id, item_id, item, store_ids)
                 )
+            operations.extend(self._item_upc_operations(list_id, item_id, item, product_upc))
         if operations:
             self.post("data/shopping-lists/update", _pb_list_operation_list(operations))
 
@@ -2104,6 +2115,28 @@ class AnyListClient:
             for store_id in sorted(changed_ids)
         ]
 
+    def _item_upc_operations(
+        self,
+        list_id: str,
+        item_id: str,
+        item: dict[int, list[tuple[int, Any]]],
+        product_upc: str | None,
+    ) -> list[bytes]:
+        """Build AnyList Web's dedicated UPC operation for a changed barcode."""
+        original_upc = _first_string(item, 30)
+        if product_upc is None or product_upc == (original_upc or ""):
+            return []
+        return [
+            _pb_list_operation(
+                handler_id="set-list-item-product-upc",
+                user_id=self._user_id,
+                list_id=list_id,
+                list_item_id=item_id,
+                updated_value=product_upc,
+                original_value=original_upc,
+            )
+        ]
+
     @_serialized
     def update_item_category(
         self,
@@ -2116,6 +2149,7 @@ class AnyListClient:
         store_ids: Sequence[str] | None = None,
         store_names: Sequence[str] | None = None,
         expected_item_name: str | None = None,
+        product_upc: str | None = None,
     ) -> None:
         """Change one category assignment and any other supplied item fields.
 
@@ -2169,6 +2203,7 @@ class AnyListClient:
             operations.extend(
                 self._item_store_operations(list_id, item_id, item, store_ids)
             )
+        operations.extend(self._item_upc_operations(list_id, item_id, item, product_upc))
         self.post("data/shopping-lists/update", _pb_list_operation_list(operations))
 
     def _find_raw_list_item(
@@ -2347,11 +2382,12 @@ class AnyListClient:
         store_ids: Sequence[str] | None = None,
         store_names: Sequence[str] | None = None,
         category_selector: _CategorySelector | None = None,
+        product_upc: str | None = None,
     ) -> None:
         """Uncheck a list item after verifying any requested retry details."""
         if any(
             value is not None
-            for value in (expected_item_name, store_ids, store_names, category_selector)
+            for value in (expected_item_name, store_ids, store_names, category_selector, product_upc)
         ):
             item = _parse_fields(
                 self._find_raw_list_item(
@@ -2360,6 +2396,8 @@ class AnyListClient:
             )
             if store_ids is not None and set(_string_values(item, 16)) != set(store_ids):
                 raise AnyListItemConfirmationError("item_stores_unconfirmed")
+            if product_upc is not None and (_first_string(item, 30) or "") != product_upc:
+                raise AnyListItemConfirmationError("item_upc_unconfirmed")
         self._set_item_checked(list_id, item_id, False)
 
     def delete_item(self, list_id: str, item_id: str) -> None:

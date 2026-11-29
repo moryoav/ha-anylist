@@ -66,6 +66,7 @@ from .const import (
     ATTR_NAME,
     ATTR_NOTE,
     ATTR_NOTES,
+    ATTR_PRODUCT_UPC,
     ATTR_PREPARATION_STEPS,
     ATTR_QUERY,
     ATTR_QUANTITY,
@@ -1132,6 +1133,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Set up the AnyList integration."""
     _async_register_services(hass)
     store_names_schema = vol.All(vol.Any([cv.string], cv.string), cv.ensure_list)
+    product_upc_schema = vol.All(str, vol.Match(r"[0-9]*\Z"))
     async_register_platform_entity_service(
         hass,
         DOMAIN,
@@ -1142,6 +1144,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             vol.Optional(ATTR_QUANTITY): cv.string,
             vol.Optional(ATTR_NOTES): cv.string,
             vol.Optional(ATTR_STORES): store_names_schema,
+            vol.Optional(ATTR_PRODUCT_UPC): product_upc_schema,
             vol.Exclusive(ATTR_CATEGORY, "category_selector"): cv.string,
             vol.Exclusive(ATTR_CATEGORY_ID, "category_selector"): cv.string,
             vol.Optional(ATTR_CATEGORY_SET_ID): cv.string,
@@ -1159,6 +1162,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             vol.Optional(ATTR_QUANTITY): cv.string,
             vol.Optional(ATTR_NOTES): cv.string,
             vol.Optional(ATTR_STORES): store_names_schema,
+            vol.Optional(ATTR_PRODUCT_UPC): product_upc_schema,
             vol.Exclusive(ATTR_CATEGORY, "category_selector"): cv.string,
             vol.Exclusive(ATTR_CATEGORY_ID, "category_selector"): cv.string,
             vol.Optional(ATTR_CATEGORY_SET_ID): cv.string,

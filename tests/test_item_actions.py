@@ -71,6 +71,7 @@ class ItemActionsClient(FakeAnyListClient):
         store_ids: list[str] | None = None,
         store_names: list[str] | None = None,
         expected_item_name: str | None = None,
+        product_upc: str | None = None,
     ) -> None:
         """Apply supplied fields only, retaining everything else on the item."""
         self.calls.append(
@@ -92,6 +93,8 @@ class ItemActionsClient(FakeAnyListClient):
             current.details = details
         if store_ids is not None and not self.ignore_store_write:
             current.store_ids = list(store_ids)
+        if product_upc is not None:
+            current.product_upc = product_upc or None
         if self.fail_after_write:
             self.fail_reads = True
 
@@ -99,6 +102,7 @@ class ItemActionsClient(FakeAnyListClient):
         self, list_id: str, item_id: str, expected_item_name: str | None = None,
         store_ids: list[str] | None = None, store_names: list[str] | None = None,
         category_selector: tuple[str | None, str | None, str | None] | None = None,
+        product_upc: str | None = None,
     ) -> None:
         """Uncheck the server item without modifying older snapshots."""
         super().uncheck_item(list_id, item_id)
@@ -198,6 +202,168 @@ def _stores(hass: HomeAssistant, item_id: str) -> list[str]:
         for group in groups
         for item in group["items"]
         if item["uid"] == item_id
+    )
+
+
+@pytest.mark.parametrize("stores", [{}, {"stores": "Costco"}])
+async def test_add_upc_survives_rename_and_checkoff(
+    hass: HomeAssistant, action_client: ItemActionsClient, stores: dict[str, Any],
+) -> None:
+    """Identify the added item through a rename and check-off using its saved UPC."""
+    shopping_list = action_client.lists[0]
+    manual = fake_item("manual", "Bread")
+    shopping_list.items.append(manual)
+    await _call(hass, "add_item", name="Bread", product_upc="001234567890", **stores)
+    saved = shopping_list.items[-1]
+    assert saved.id != manual.id
+    assert saved.product_upc == "001234567890"
+    assert saved.store_ids == (["costco"] if stores else [])
+    saved.name = "Whole wheat"
+    saved.is_checked = True
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    await entry.runtime_data.coordinator.async_refresh()
+    entries = {
+        item["uid"]: item
+        for group in hass.states.get(ENTITY).attributes["items_by_category"]
+        for item in group["items"]
+    }
+    assert entries[saved.id]["name"] == "Whole wheat"
+    assert entries[saved.id]["status"] == "completed"
+    assert entries[saved.id]["product_upc"] == "001234567890"
+    assert "product_upc" not in entries[manual.id]
+
+
+@pytest.mark.parametrize("product_upc", ["001234567890", ""])
+async def test_update_upc_targets_uid_and_changes_the_category_signature(
+    hass: HomeAssistant, action_client: ItemActionsClient, product_upc: str,
+) -> None:
+    """Replace or clear the barcode while leaving the same-named item untouched."""
+    shopping_list = action_client.lists[0]
+    target = shopping_list.items[0]
+    manual = fake_item("manual", target.name)
+    shopping_list.items.append(manual)
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    await entry.runtime_data.coordinator.async_refresh()
+    before = hass.states.get(ENTITY).attributes
+    original = vars(target).copy()
+    await _call(hass, "update_item", item="item-1", product_upc=product_upc)
+    assert vars(target) == {**original, "product_upc": product_upc or None}
+    assert manual.product_upc is None
+    after = hass.states.get(ENTITY).attributes
+    assert after["items_signature"] == before["items_signature"]
+    assert after["items_by_category_signature"] != before["items_by_category_signature"]
+    entry = next(
+        item for group in after["items_by_category"] for item in group["items"]
+        if item["uid"] == "item-1"
+    )
+    assert entry.get("product_upc") == (product_upc or None)
+
+
+async def test_add_retries_the_same_missing_upc_after_reload(
+    hass: HomeAssistant, action_client: ItemActionsClient,
+) -> None:
+    """A failed confirmation preserves the new item's ID and UPC request across reload."""
+    add = action_client.add_item_with_details
+
+    def save_without_barcode(*args: Any) -> Any:
+        """Save the line while silently dropping its barcode."""
+        saved = add(*args)
+        saved.product_upc = None
+        return saved
+
+    request = {"name": "Bread", "product_upc": "001234567890", "stores": "Costco"}
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=save_without_barcode),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "item_upc_unconfirmed"
+    saved = action_client.lists[0].items[-1]
+    await _reload_client(hass, action_client)
+    await _call(hass, "add_item", **{**request, "product_upc": "009876543210"})
+    other = action_client.lists[0].items[-1]
+    assert other.id != saved.id
+    assert saved.product_upc is None
+    response = await hass.services.async_call(
+        DOMAIN,
+        "add_item",
+        {"entity_id": ENTITY, **request},
+        blocking=True,
+        return_response=True,
+    )
+    assert response == {ENTITY: {"uid": saved.id, "created": True}}
+    assert saved.product_upc == request["product_upc"]
+    assert other.product_upc == "009876543210"
+    assert len(action_client.lists[0].items) == 3
+
+
+@pytest.mark.parametrize("barcode", ["001234567890", ""])
+async def test_reuse_waits_for_upc_before_reopening(
+    hass: HomeAssistant, action_client: ItemActionsClient, barcode: str,
+) -> None:
+    """Keep the original item checked when AnyList ignores a barcode change."""
+    [item] = action_client.lists[0].items
+    request = {"name": item.name, "product_upc": barcode}
+    with (
+        patch.object(action_client, "update_item_details"),
+        pytest.raises(HomeAssistantError) as exc,
+    ):
+        await _call(hass, "add_item", **request)
+    assert exc.value.translation_key == "item_upc_unconfirmed"
+    assert item.is_checked
+    assert all(action != "uncheck_item" for action, _ in action_client.calls)
+    await _reload_client(hass, action_client)
+    await _call(hass, "add_item", **request)
+    assert action_client.lists[0].items == [item]
+    assert not item.is_checked
+    assert item.product_upc == (barcode or None)
+    assert item.store_ids == ["costco"]
+
+
+async def test_reuse_with_upc_resumes_a_partial_write_and_app_reopen(
+    hass: HomeAssistant, action_client: ItemActionsClient,
+) -> None:
+    """Keep the original UID when the app reopens the item before a lost reply."""
+    [item] = action_client.lists[0].items
+    request = {
+        "name": item.name, "product_upc": "001234567890", "quantity": "4",
+        "notes": "New notes", "stores": "Fish Market",
+    }
+
+    def apply_barcode_and_lose_reply(*args: Any) -> None:
+        """Apply one field, model an app edit, and drop the acknowledgement."""
+        item.product_upc = args[-1]
+        item.is_checked = False
+        raise TimeoutError("Upstream reply lost")
+
+    with (
+        patch.object(action_client, "update_item_details", side_effect=apply_barcode_and_lose_reply),
+        pytest.raises(HomeAssistantError),
+    ):
+        await _call(hass, "add_item", **request)
+    await _reload_client(hass, action_client)
+    await _call(hass, "add_item", **request)
+    assert action_client.lists[0].items == [item]
+    assert not item.is_checked
+    assert (item.product_upc, item.quantity, item.details, item.store_ids) == (
+        request["product_upc"], "4", "New notes", ["market"],
+    )
+
+
+@pytest.mark.parametrize("invalid", [1234, None, "0123\n", "12-34", "١٢٣٤"])
+@pytest.mark.parametrize(
+    ("action", "target"), [("add_item", {"name": "Milk"}), ("update_item", {"item": "item-1"})],
+)
+async def test_invalid_upc_is_rejected_before_writes(
+    hass: HomeAssistant, action_client: ItemActionsClient, action: str,
+    target: dict[str, str], invalid: Any,
+) -> None:
+    """Reject ambiguous YAML numbers and non-digit strings on both actions."""
+    with pytest.raises(vol.Invalid):
+        await _call(hass, action, **target, product_upc=invalid)
+    assert not any(
+        operation in {"add_item", "add_item_with_details", "uncheck_item", "update_item_details"}
+        for operation, _ in action_client.calls
     )
 
 

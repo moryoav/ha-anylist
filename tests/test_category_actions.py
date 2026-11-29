@@ -37,7 +37,7 @@ class CategoryClient(FakeAnyListClient):
 
     def add_item_to_category(
         self, list_id, name, category, quantity=None, details=None, at_top=False,
-        store_ids=(), item_id=None, store_names=None,
+        store_ids=(), item_id=None, store_names=None, product_upc=None,
     ):
         """Apply an exact per-set category to a newly created server item."""
         self.calls.append(
@@ -49,6 +49,7 @@ class CategoryClient(FakeAnyListClient):
             quantity=quantity,
             details=details or "",
             store_ids=list(store_ids),
+            product_upc=product_upc,
         )
         item.category_assignments = [
             api.ItemCategoryAssignment(
@@ -91,6 +92,7 @@ class CategoryClient(FakeAnyListClient):
         store_ids=None,
         store_names=None,
         expected_item_name=None,
+        product_upc=None,
     ):
         """Change one assignment without touching metadata in the fake server."""
         self.calls.append(
@@ -118,12 +120,14 @@ class CategoryClient(FakeAnyListClient):
             item.details = details
         if store_ids is not None:
             item.store_ids = list(store_ids)
+        if product_upc is not None:
+            item.product_upc = product_upc or None
         if self.fail_after_write:
             self.fail_reads = True
 
     def update_item_details(
         self, list_id, item_id, quantity=None, details=None, original_details=None,
-        store_ids=None, store_names=None, expected_item_name=None,
+        store_ids=None, store_names=None, expected_item_name=None, product_upc=None,
     ):
         """Model independent notes and quantity edits for concurrent calls."""
         self.calls.append(("update_item_details", (list_id, item_id)))
@@ -134,10 +138,12 @@ class CategoryClient(FakeAnyListClient):
             item.details = details
         if store_ids is not None:
             item.store_ids = list(store_ids)
+        if product_upc is not None:
+            item.product_upc = product_upc or None
 
     def uncheck_item(
         self, list_id, item_id, expected_item_name=None, store_ids=None, store_names=None,
-        category_selector=None,
+        category_selector=None, product_upc=None,
     ):
         """Reuse a checked item without replacing its category assignments."""
         super().uncheck_item(list_id, item_id)
@@ -544,6 +550,21 @@ async def test_checked_reuse_rejects_rebound_category_before_uncheck(hass, categ
         assignment.category_group_id == "set-a" and assignment.category_id == "other-a"
         for assignment in item.category_assignments
     )
+
+
+async def test_upc_with_a_selected_category(hass, category_client):
+    """Keep the requested UPC when creating and moving an explicitly categorized item."""
+    await call(
+        hass, "add_item", name="Scanner", category_id="tools-a", product_upc="00123456",
+    )
+    item = category_client.lists[0].items[-1]
+    assert item.category_assignment.category_id == "tools-a"
+    assert item.product_upc == "00123456"
+    await call(
+        hass, "update_item", item=item.id, category_id="other-a", product_upc="00987654",
+    )
+    assert item.category_assignment.category_id == "other-a"
+    assert item.product_upc == "00987654"
 
 
 async def test_checked_reuse_checks_category_selector_on_client_read(hass, category_client):
