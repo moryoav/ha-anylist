@@ -322,6 +322,40 @@ async def test_reuse_waits_for_upc_before_reopening(
     assert item.store_ids == ["costco"]
 
 
+async def test_upc_retry_does_not_use_a_different_checked_line(
+    hass: HomeAssistant, action_client: ItemActionsClient,
+) -> None:
+    """An initial create remains bound to its UID when another item is checked off."""
+    shopping_list = action_client.lists[0]
+    [original] = shopping_list.items
+    original.is_checked = False
+    add = action_client.add_item_with_details
+    attempted = []
+
+    def acknowledge_without_saving(*args: Any) -> Any:
+        """Return the new item without making it visible on the list."""
+        saved = add(*args)
+        attempted.append(shopping_list.items.pop())
+        return saved
+
+    request = {"name": original.name, "product_upc": "001234567890"}
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=acknowledge_without_saving),
+        pytest.raises(HomeAssistantError) as error,
+    ):
+        await _call(hass, "add_item", **request)
+    assert error.value.translation_key == "item_upc_unconfirmed"
+    [pending] = attempted
+
+    original.is_checked = True
+    await _reload_client(hass, action_client)
+    await _call(hass, "add_item", **request)
+    assert original.is_checked
+    assert original.product_upc == "12345"
+    assert [item.id for item in shopping_list.items] == [original.id, pending.id]
+    assert shopping_list.items[-1].product_upc == request["product_upc"]
+
+
 async def test_reuse_with_upc_resumes_a_partial_write_and_app_reopen(
     hass: HomeAssistant, action_client: ItemActionsClient,
 ) -> None:

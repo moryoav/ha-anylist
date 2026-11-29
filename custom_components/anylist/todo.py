@@ -382,7 +382,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             creation_key = None
             creation_aliases: tuple[str, ...] = ()
             item_id = None
-            if store_ids is not None or confirm_active or product_upc is not None:
+            keep_retry_uid = confirm_active or product_upc is not None
+            if store_ids is not None or keep_retry_uid:
                 # A store can be renamed or recreated while a retry is pending.
                 item_fields: tuple[str | None, ...] = (
                     name, quantity, notes, category, category_id, category_set_id,
@@ -469,9 +470,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                         creation_key = name_key
                         item_id = None
 
-            # A response retry must keep its reserved UID even if a different
-            # same-named item has since been checked off.
-            if item_id is None or not confirm_active:
+            # Keep the reserved UID for response and UPC retries even if a
+            # different same-named item has since been checked off.
+            if item_id is None or not keep_retry_uid:
                 matches = [
                     item for item in self.shopping_list.items
                     if item.is_checked and item.name.lower() == name.lower()
