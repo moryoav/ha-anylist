@@ -212,9 +212,19 @@ response_variable: added
 Read `added['todo.anylist_groceries'].uid` for the item's UID. The same entry
 has `created: true` for a new line or `created: false` when the action
 reopened a checked item. The action confirms that the UID is active before
-returning it. If an add with a response is interrupted, repeat it within 24
-hours with the same data and a response variable. The retry reports the
-outcome of the original attempt. The response variable is optional.
+returning it. The response variable is optional.
+
+#### Retry an Unfinished Add
+
+For an add with a response, Home Assistant keeps the UID of an unfinished
+attempt for up to 24 hours. If the action reports that it could not confirm
+the add, retry within that window with the same data, entity ID, and response
+setting. The retry reports the outcome of the original attempt.
+
+If you lose the response from Home Assistant and cannot tell whether the add
+completed, check the list before retrying. Home Assistant clears the pending
+record once the add completes. Repeating a completed add can create another
+item.
 
 ### Create and Assign Stores
 
