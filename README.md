@@ -303,8 +303,9 @@ a barcode, including checked items. It remains on the same item if you rename
 or check it off in AnyList. Omit `product_upc` to preserve the barcode when
 updating or reusing a checked item, or pass `product_upc: ""` to clear it.
 
-To retry an interrupted add with a UPC, repeat the same request within 24
-hours. The integration uses the saved item ID to finish the addition.
+When adding with a UPC, target one AnyList to-do entity by its `entity_id`.
+If the add is interrupted, repeat the same request within 24 hours. The
+integration uses the saved item ID to finish the addition.
 
 ### Discover and Choose Categories
 

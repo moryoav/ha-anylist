@@ -674,8 +674,13 @@ async def test_add_item_response_rejects_multiple_lists(
         {"entity_id": ENTITY, "area_id": "missing-area"},
     ],
 )
-async def test_add_item_response_rejects_targets_that_can_change_lists(
+@pytest.mark.parametrize(
+    ("fields", "return_response"),
+    [({}, True), ({"product_upc": "00123"}, False), ({"product_upc": ""}, False)],
+)
+async def test_retryable_add_rejects_targets_that_can_change_lists(
     hass: HomeAssistant, action_client: ItemActionsClient, target: dict[str, Any],
+    fields: dict[str, str], return_response: bool,
 ) -> None:
     """Reject indirect and compound targets even when just one list is available."""
     [groceries] = action_client.lists
@@ -685,20 +690,20 @@ async def test_add_item_response_rejects_targets_that_can_change_lists(
     coordinator = entry.runtime_data.coordinator
     await coordinator.async_refresh()
     await hass.async_block_till_done()
-    for shopping_list in (groceries, hardware):
+    available_lists = (groceries,) if "area_id" in target else (groceries, hardware)
+    for shopping_list in available_lists:
         action_client.lists = [shopping_list]
         await coordinator.async_refresh()
         with (
-            pytest.raises(HomeAssistantError) as error,
+            pytest.raises(ServiceValidationError) as error,
             patch.object(action_client, "add_item_with_details") as write,
         ):
             await hass.services.async_call(
-                DOMAIN, "add_item", {"name": "Bread", **target}, blocking=True,
-                return_response=True,
+                DOMAIN, "add_item", {"name": "Bread", **target, **fields}, blocking=True,
+                return_response=return_response,
             )
         write.assert_not_called()
-        if "area_id" not in target or shopping_list is groceries:
-            assert error.value.translation_key == "item_add_single_entity_id"
+        assert error.value.translation_key == "item_add_single_entity_id"
 
 
 async def test_add_item_with_stores(

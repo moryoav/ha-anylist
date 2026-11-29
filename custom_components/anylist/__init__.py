@@ -1124,9 +1124,9 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
 
 async def _async_add_item(entity: AnyListTodoEntity, call: ServiceCall) -> ServiceResponse:
-    """Bind response requests to the explicit entity so retries cannot switch lists."""
+    """Bind adds with a response or UPC to one explicit entity so retries stay on it."""
     data = remove_entity_service_fields(call)
-    if call.return_response and (
+    if (call.return_response or ATTR_PRODUCT_UPC in data) and (
         cv.ensure_list(call.data.get(ATTR_ENTITY_ID)) != [entity.entity_id]
         or call.data.keys() - data.keys() != {ATTR_ENTITY_ID}
     ):
