@@ -643,7 +643,7 @@ async def test_add_item_still_works_without_requesting_a_response(
 
 
 @pytest.mark.parametrize("target", [[ENTITY, "todo.anylist_hardware"], "all"])
-async def test_add_item_response_requires_one_resolved_list(
+async def test_add_item_response_rejects_multiple_lists(
     hass: HomeAssistant, action_client: ItemActionsClient, target: list[str] | str,
 ) -> None:
     """Reject response fan-out before writes and keep ordinary multi-list adds."""
@@ -657,13 +657,48 @@ async def test_add_item_response_requires_one_resolved_list(
         await hass.services.async_call(
             DOMAIN, "add_item", request, blocking=True, return_response=True,
         )
-    assert error.value.translation_key == "item_add_response_single_list"
+    assert error.value.translation_key == "item_add_single_entity_id"
     assert not any(action.startswith("add_item") for action, _ in action_client.calls)
 
     assert await hass.services.async_call(DOMAIN, "add_item", request, blocking=True) is None
     assert {args[0] for action, args in action_client.calls if action == "add_item"} == {
         "list-1", "list-2",
     }
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"entity_id": [ENTITY, "todo.anylist_hardware"]},
+        {"entity_id": "all"},
+        {"entity_id": ENTITY, "area_id": "missing-area"},
+    ],
+)
+async def test_add_item_response_rejects_targets_that_can_change_lists(
+    hass: HomeAssistant, action_client: ItemActionsClient, target: dict[str, Any],
+) -> None:
+    """Reject indirect and compound targets even when just one list is available."""
+    [groceries] = action_client.lists
+    hardware = fake_list("list-2", "Hardware", items=[])
+    action_client.lists.append(hardware)
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    coordinator = entry.runtime_data.coordinator
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    for shopping_list in (groceries, hardware):
+        action_client.lists = [shopping_list]
+        await coordinator.async_refresh()
+        with (
+            pytest.raises(HomeAssistantError) as error,
+            patch.object(action_client, "add_item_with_details") as write,
+        ):
+            await hass.services.async_call(
+                DOMAIN, "add_item", {"name": "Bread", **target}, blocking=True,
+                return_response=True,
+            )
+        write.assert_not_called()
+        if "area_id" not in target or shopping_list is groceries:
+            assert error.value.translation_key == "item_add_single_entity_id"
 
 
 async def test_add_item_with_stores(
