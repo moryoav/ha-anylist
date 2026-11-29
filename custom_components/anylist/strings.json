@@ -184,6 +184,9 @@
     "item_add_unconfirmed": {
       "message": "The new item could not be confirmed active after refreshing AnyList. Repeat the same action to retry."
     },
+    "item_add_response_single_list": {
+      "message": "Choose one AnyList to-do list when requesting an add-item response."
+    },
     "item_upc_unconfirmed": {
       "message": "The requested product UPC could not be confirmed after refreshing AnyList."
     },
