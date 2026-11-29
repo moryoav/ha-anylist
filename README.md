@@ -286,6 +286,17 @@ data:
   product_upc: "001234567890"
 ```
 
+Capture a scanned barcode as text so its leading zeros are available to the
+automation. Template the entire `data` mapping to keep the value as text.
+
+```yaml
+action: anylist.add_item
+target:
+  entity_id: todo.anylist_groceries
+data: >-
+  {{ {'name': 'Milk', 'product_upc': scanned_upc | string} }}
+```
+
 The `items_by_category` attribute exposes `product_upc` on each item that has
 a barcode, including checked items. It remains on the same item if you rename
 or check it off in AnyList. Omit `product_upc` to preserve the barcode when

@@ -14,6 +14,8 @@ from homeassistant.components.todo import TodoListEntityFeature
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.script import Script
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.anylist import client as wire
@@ -365,6 +367,33 @@ async def test_invalid_upc_is_rejected_before_writes(
         operation in {"add_item", "add_item_with_details", "uncheck_item", "update_item_details"}
         for operation, _ in action_client.calls
     )
+
+
+@pytest.mark.parametrize("barcode", ["001234567890", "123456789012"])
+@pytest.mark.parametrize(
+    ("action", "item_key", "item_value"),
+    [("add_item", "name", "Milk"), ("update_item", "item", "item-1")],
+)
+async def test_barcode_template_keeps_the_automation_variable_as_text(
+    hass: HomeAssistant,
+    action_client: ItemActionsClient,
+    action: str,
+    item_key: str,
+    item_value: str,
+    barcode: str,
+) -> None:
+    """Render the action data mapping and save the scanned UPC without coercion."""
+    sequence = cv.SCRIPT_SCHEMA([
+        {
+            "action": f"anylist.{action}",
+            "target": {"entity_id": ENTITY},
+            "data": "{{ {item_key: item_value, 'product_upc': scanned_upc | string} }}",
+        },
+    ])
+    script = Script(hass, sequence, "Save barcode", DOMAIN)
+    await script.async_run({"item_key": item_key, "item_value": item_value, "scanned_upc": barcode})
+    [saved] = action_client.lists[0].items
+    assert saved.product_upc == barcode
 
 
 @pytest.mark.parametrize(
