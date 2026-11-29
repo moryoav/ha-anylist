@@ -454,17 +454,20 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                         creation_key = name_key
                         item_id = None
 
-            matches = [
-                item for item in self.shopping_list.items
-                if item.is_checked and item.name.lower() == name.lower()
-            ]
-            if len(matches) > 1:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN,
-                    translation_key="ambiguous_todo_item",
-                )
-            if matches:
-                item_id = None
+            # A response retry must keep its reserved UID even if a different
+            # same-named item has since been checked off.
+            if item_id is None or not confirm_active:
+                matches = [
+                    item for item in self.shopping_list.items
+                    if item.is_checked and item.name.lower() == name.lower()
+                ]
+                if len(matches) > 1:
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN,
+                        translation_key="ambiguous_todo_item",
+                    )
+                if matches:
+                    item_id = None
             return await self._async_create_item(
                 TodoItem(summary=name, description=notes),
                 quantity,

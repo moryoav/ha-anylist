@@ -369,6 +369,9 @@ async def test_add_item_response_requires_an_active_saved_uid(
         )
     assert error.value.translation_key == "item_add_unconfirmed"
     [uid] = added_ids
+    if not visible:
+        # The other item must not become the target of the interrupted add.
+        original.is_checked = True
     await _reload_client(hass, action_client)
     response = await hass.services.async_call(
         DOMAIN, "add_item", request, blocking=True, return_response=True,
@@ -376,6 +379,8 @@ async def test_add_item_response_requires_an_active_saved_uid(
     assert response == {ENTITY: {"uid": uid, "created": True}}
     assert [item.id for item in shopping_list.items] == [original.id, uid]
     assert not shopping_list.items[-1].is_checked
+    assert original.details == "Bakery"
+    assert original.is_checked is not visible
 
 
 async def test_add_item_response_requires_uncheck_confirmation(
