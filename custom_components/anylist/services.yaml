@@ -35,7 +35,7 @@ add_item:
           multiple: true
     product_upc:
       name: Product UPC
-      description: Barcode digits as text. Quote the value in YAML to keep leading zeros. Omit to keep the current barcode, or use an empty string to clear it.
+      description: Barcode digits as text. Select one AnyList to-do entity directly. Quote the value in YAML to keep leading zeros. Omit to keep the current barcode, or use an empty string to clear it.
       example: "001234567890"
       selector:
         text:
