@@ -196,6 +196,23 @@ the add action reports an ambiguity instead of choosing one. Use the update
 action with a UID, and `todo.update_item` to uncheck the selected item if needed.
 New items retain the normal category matching and **Insert New Items** behavior.
 
+To capture the exact item affected by `anylist.add_item`, set a response
+variable in your automation:
+
+```yaml
+action: anylist.add_item
+target:
+  entity_id: todo.anylist_groceries
+data:
+  name: Bread
+response_variable: added
+```
+
+Read `added['todo.anylist_groceries'].uid` for the item's UID. The same entry
+has `created: true` for a new line or `created: false` when the action
+reopened a checked item. A resumed add with stores reports the outcome of
+the original attempt. Existing calls can continue to omit the response variable.
+
 ### Create and Assign Stores
 
 In the AnyList mobile app, tap the pencil next to an item on the list, open
@@ -228,6 +245,12 @@ whose settings changed after Home Assistant observed it.
 In Home Assistant, find the list's store names in the `available_stores`
 attribute of its to-do entity under **Developer tools → States**. Items in
 `items_by_category` include a `stores` list when they have store assignments.
+
+The `available_filters` attribute lists each filter's `id`, `name`, and
+`stores` by name, plus the `includes_unassigned_items` and `shows_all_items`
+flags. `shows_all_items` means there is no store restriction. Otherwise,
+`includes_unassigned_items` tells you whether unassigned items pass the
+filter. These settings update with the list's normal refresh.
 
 Pass a single name or a list of exact names from `available_stores` to
 `anylist.add_item` or `anylist.update_item`. Include all the stores you want

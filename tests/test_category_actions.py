@@ -267,17 +267,23 @@ async def test_discovery_keeps_multiple_target_responses_separate(
 async def test_add_category_selection_keeps_quantity_notes_and_position(
     hass, category_client, selector
 ):
-    """Create an exact-category item while retaining the list's insertion setting."""
+    """Create an exact-category item, returning its UID and keeping its position."""
     category_client.lists[0].new_item_position = "top"
-    await call(
-        hass,
+    response = await hass.services.async_call(
+        DOMAIN,
         "add_item",
-        name="Scanner product",
-        quantity="4",
-        notes="Keep text",
-        **selector,
+        {
+            "entity_id": ENTITY,
+            "name": "Scanner product",
+            "quantity": "4",
+            "notes": "Keep text",
+            **selector,
+        },
+        blocking=True,
+        return_response=True,
     )
     item = category_client.lists[0].items[0]
+    assert response == {ENTITY: {"uid": item.id, "created": True}}
     assert (item.name, item.quantity, item.details) == (
         "Scanner product",
         "4",

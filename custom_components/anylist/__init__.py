@@ -1134,6 +1134,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             vol.Optional(ATTR_CATEGORY_SET_ID): cv.string,
         },
         func="async_add_item",
+        supports_response=SupportsResponse.OPTIONAL,
     )
     async_register_platform_entity_service(
         hass,

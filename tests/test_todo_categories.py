@@ -60,11 +60,59 @@ def test_inline_custom_category(
     assert set(attrs) == {
         "items_signature", "items_signature_raw",
         "items_by_category", "items_by_category_signature",
-        "available_categories", "available_stores",
+        "available_categories", "available_stores", "available_filters",
     }
+    assert attrs["available_filters"] == []
     [tech] = [value for value in attrs["available_categories"] if value["id"] == "category-tech"]
     assert tech["total_count"] == 1
     assert tech["completed_count"] == int(is_checked)
+
+
+def test_available_filters_follow_the_list_catalog(category_entity) -> None:
+    """Expose each visibility mode and resolve names using the current list."""
+    entity, shopping_list = category_entity
+    shopping_list.stores = {"a": "Fish Market", "b": "Costco"}
+    shopping_list.store_filters = {
+        "market-only": client_module.ListStoreFilter(
+            ["a", "a", "unavailable"], name="Fish Market Items",
+        ),
+        "general": client_module.ListStoreFilter(
+            ["b", "a"], includes_unassigned_items=True, name="General Groceries",
+        ),
+        "all": client_module.ListStoreFilter([], shows_all_items=True, name="Everything"),
+    }
+    expected = [
+        {
+            "id": "all",
+            "name": "Everything",
+            "stores": [],
+            "includes_unassigned_items": False,
+            "shows_all_items": True,
+        },
+        {
+            "id": "market-only",
+            "name": "Fish Market Items",
+            "stores": ["Fish Market"],
+            "includes_unassigned_items": False,
+            "shows_all_items": False,
+        },
+        {
+            "id": "general",
+            "name": "General Groceries",
+            "stores": ["Costco", "Fish Market"],
+            "includes_unassigned_items": True,
+            "shows_all_items": False,
+        },
+    ]
+    assert entity.extra_state_attributes["available_filters"] == expected
+    assert "available_filters" in entity._unrecorded_attributes
+    shopping_list.stores["a"] = "Local Fish"
+    shopping_list.store_filters["market-only"].name = "Fish Counter"
+    shopping_list.store_filters.pop("all")
+    assert entity.extra_state_attributes["available_filters"] == [
+        {**expected[1], "name": "Fish Counter", "stores": ["Local Fish"]},
+        {**expected[2], "stores": ["Costco", "Local Fish"]},
+    ]
 
 
 @pytest.mark.parametrize("legacy_category", ["dairy", "category-dairy", "Dairy"])
