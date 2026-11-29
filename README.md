@@ -210,8 +210,10 @@ response_variable: added
 
 Read `added['todo.anylist_groceries'].uid` for the item's UID. The same entry
 has `created: true` for a new line or `created: false` when the action
-reopened a checked item. A resumed add with stores reports the outcome of
-the original attempt. Existing calls can continue to omit the response variable.
+reopened a checked item. The action confirms that the UID is active before
+returning it. If an add with a response is interrupted, repeat it within 24
+hours with the same data and a response variable. The retry reports the
+outcome of the original attempt. The response variable is optional.
 
 ### Create and Assign Stores
 

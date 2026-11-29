@@ -305,12 +305,13 @@ async def test_add_item_response_identifies_a_reopened_line(
     assert not action_client.lists[0].items[1].is_checked
 
 
+@pytest.mark.parametrize("stores", [{}, {"stores": "Costco"}])
 @pytest.mark.parametrize("reuse", [False, True])
 async def test_add_item_response_on_retry_after_reload(
-    hass: HomeAssistant, action_client: ItemActionsClient, reuse: bool,
+    hass: HomeAssistant, action_client: ItemActionsClient, reuse: bool, stores: dict[str, Any],
 ) -> None:
     """A retry reports the original item and creation outcome after a lost reply."""
-    request = {"entity_id": ENTITY, "name": "Milk" if reuse else "Salmon", "stores": "Costco"}
+    request = {"entity_id": ENTITY, "name": "Milk" if reuse else "Salmon", **stores}
     method = "uncheck_item" if reuse else "add_item_with_details"
     write = getattr(action_client, method)
 
@@ -335,6 +336,65 @@ async def test_add_item_response_on_retry_after_reload(
     assert response == {ENTITY: {"uid": saved.id, "created": not reuse}}
     assert len(action_client.lists[0].items) == (1 if reuse else 2)
     assert not saved.is_checked
+
+
+@pytest.mark.parametrize("visible", [False, True])
+async def test_add_item_response_requires_an_active_saved_uid(
+    hass: HomeAssistant, action_client: ItemActionsClient, visible: bool,
+) -> None:
+    """An unrelated active line or a checked readback cannot confirm the add."""
+    shopping_list = action_client.lists[0]
+    original = shopping_list.items[0]
+    original.is_checked = False
+    add = action_client.add_item_with_details
+    added_ids = []
+
+    def add_unconfirmed(*args: Any) -> Any:
+        """Acknowledge the submitted UID, while leaving no active item with that ID."""
+        saved = add(*args)
+        added_ids.append(saved.id)
+        if visible:
+            saved.is_checked = True
+        else:
+            shopping_list.items.pop()
+        return saved
+
+    request = {"entity_id": ENTITY, "name": original.name, "notes": "Bridge item"}
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=add_unconfirmed),
+        pytest.raises(HomeAssistantError) as error,
+    ):
+        await hass.services.async_call(
+            DOMAIN, "add_item", request, blocking=True, return_response=True,
+        )
+    assert error.value.translation_key == "item_add_unconfirmed"
+    [uid] = added_ids
+    await _reload_client(hass, action_client)
+    response = await hass.services.async_call(
+        DOMAIN, "add_item", request, blocking=True, return_response=True,
+    )
+    assert response == {ENTITY: {"uid": uid, "created": True}}
+    assert [item.id for item in shopping_list.items] == [original.id, uid]
+    assert not shopping_list.items[-1].is_checked
+
+
+async def test_add_item_response_requires_uncheck_confirmation(
+    hass: HomeAssistant, action_client: ItemActionsClient,
+) -> None:
+    """An ignored uncheck must fail instead of returning a checked item as active."""
+    request = {"entity_id": ENTITY, "name": "Milk"}
+    with patch.object(action_client, "uncheck_item"), pytest.raises(HomeAssistantError) as error:
+        await hass.services.async_call(
+            DOMAIN, "add_item", request, blocking=True, return_response=True,
+        )
+    assert error.value.translation_key == "item_uncheck_unconfirmed"
+    await _reload_client(hass, action_client)
+    response = await hass.services.async_call(
+        DOMAIN, "add_item", request, blocking=True, return_response=True,
+    )
+    assert response == {ENTITY: {"uid": "item-1", "created": False}}
+    [item] = action_client.lists[0].items
+    assert not item.is_checked
 
 
 async def test_add_item_still_works_without_requesting_a_response(

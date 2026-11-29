@@ -516,24 +516,21 @@ async def test_checked_reuse_keeps_retry_target_when_reopened_before_readback(
 
 
 async def test_checked_reuse_rejects_rebound_category_before_uncheck(hass, category_client):
-    """Recheck the actual category assignment after saving the uncheck retry."""
+    """Recheck the category if it changes after the field write and before reopening."""
     shopping_list = category_client.lists[0]
     shopping_list.stores["costco"] = "Costco"
     [item] = shopping_list.items
-    [entry] = hass.config_entries.async_entries(DOMAIN)
-    sync_store = entry.runtime_data.sync_store
-    save = sync_store.async_set_pending_creation
+    write = category_client.update_item_category
 
-    async def save_then_rebind(*args, **kwargs):
-        """Publish a newer category catalog before unchecking begins."""
-        await save(*args, **kwargs)
+    def update_then_rebind(*args, **kwargs):
+        """Rebind the name after writing the originally requested category."""
+        write(*args, **kwargs)
         shopping_list.categories[1].name = "Former Workshop Supplies"
         shopping_list.categories[2].name = "Workshop Supplies"
-        await entry.runtime_data.coordinator.async_refresh()
 
     data = {"name": "Original", "category": "Workshop Supplies", "stores": ["Costco"]}
     with (
-        patch.object(sync_store, "async_set_pending_creation", side_effect=save_then_rebind),
+        patch.object(category_client, "update_item_category", side_effect=update_then_rebind),
         pytest.raises(HomeAssistantError) as exc,
     ):
         await call(hass, "add_item", **data)

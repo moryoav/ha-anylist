@@ -356,6 +356,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         category_id: str | None = None,
         category_set_id: str | None = None,
         stores: list[str] | None = None,
+        *,
+        confirm_active: bool = False,
     ) -> dict[str, str | bool]:
         """Add an item and return its UID and whether it was newly created.
 
@@ -364,7 +366,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         A supplied category overrides known categorization, including on a
         reused checked item. Invalid or ambiguous categories reject the action.
         A supplied store list replaces the reused item's memberships.
-        A resumed add reports the original creation or checked-item reuse.
+        Require an active UID in readback when a response is requested. A
+        resumed add reports the original creation or checked-item reuse.
         """
         if not name.strip():
             raise ServiceValidationError(
@@ -376,14 +379,14 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             creation_key = None
             creation_aliases: tuple[str, ...] = ()
             item_id = None
-            if store_ids is not None:
+            if store_ids is not None or confirm_active:
                 # A store can be renamed or recreated while a retry is pending.
                 item_fields = (name, quantity, notes, category, category_id, category_set_id)
                 name_key = self._creation_key(
-                    "item", *item_fields, sorted(set(stores or ()))
+                    "item", *item_fields, None if stores is None else sorted(set(stores))
                 )
                 store_id_key = self._creation_key(
-                    "item_store_ids", *item_fields, sorted(store_ids)
+                    "item_store_ids", *item_fields, None if store_ids is None else sorted(store_ids)
                 )
                 creation_key = name_key
                 creation_aliases = (name_key, store_id_key)
@@ -414,9 +417,20 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                             if selected is not None and not self._item_has_category(saved, selected)
                             else None
                         )
-                        if category_change is not None or set(saved.store_ids) != set(store_ids):
+                        reusing = values[1:] == ["uncheck"]
+                        quantity_change = (
+                            quantity if reusing and quantity != (saved.quantity or "") else None
+                        )
+                        notes_change = (
+                            notes if reusing and notes != (saved.details or "") else None
+                        )
+                        stores_changed = store_ids is not None and set(saved.store_ids) != set(store_ids)
+                        if stores_changed or any(
+                            change is not None
+                            for change in (category_change, quantity_change, notes_change)
+                        ):
                             await self._async_update_item_fields(
-                                saved, None, None, category_change, store_ids, stores,
+                                saved, quantity_change, notes_change, category_change, store_ids, stores,
                                 expected_item_name=name, rename_retry_key=creation_key,
                             )
                             await self._async_refresh_after_mutation(item_id, store_ids, stores)
@@ -433,7 +447,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                             )
                             self._confirm_item_category(item_id, category, category_id, category_set_id)
                         await sync_store.async_finish_pending_creation(creation_key)
-                        return {"uid": item_id, "created": values[1:] != ["uncheck"]}
+                        return {"uid": item_id, "created": not reusing}
                     if item_id in pending["observed_ids"] or values[1:] == ["uncheck"]:
                         await sync_store.async_set_pending_creation(creation_key, None)
                         self._check_store_selection(stores, store_ids)
@@ -462,6 +476,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 creation_key=creation_key,
                 creation_aliases=creation_aliases,
                 item_id=item_id,
+                confirm_active=confirm_active,
             )
 
     async def _async_get_retry_item(
@@ -905,6 +920,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         creation_key: str | None = None,
         creation_aliases: tuple[str, ...] = (),
         item_id: str | None = None,
+        confirm_active: bool = False,
     ) -> dict[str, str | bool]:
         """Apply category and store choices, then report the affected item's UID."""
         selected = self._resolve_item_category(category, category_id, category_set_id)
@@ -918,6 +934,16 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         if existing_item:
             # Every TodoItem built by this entity carries its AnyList ID.
             assert existing_item.uid is not None
+            if creation_key is not None:
+                sync_store = self._config_entry.runtime_data.sync_store
+                # Keep the original UID even if the first field write partly saves.
+                await sync_store.async_set_pending_creation(
+                    creation_key, [existing_item.uid, "uncheck"], aliases=creation_aliases,
+                    observed_ids=(existing_item.uid,),
+                )
+                await self._async_get_retry_item(existing_item.uid, item.summary, creation_key)
+                self._check_store_selection(store_names, store_ids)
+                selected = self._resolve_item_category(category, category_id, category_set_id)
             if (
                 selected is not None
                 or quantity is not None
@@ -940,12 +966,6 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 item.summary,
             )
             if creation_key is not None:
-                sync_store = self._config_entry.runtime_data.sync_store
-                # A partial field write or a concurrent reopen must remain retryable.
-                await sync_store.async_set_pending_creation(
-                    creation_key, [existing_item.uid, "uncheck"], aliases=creation_aliases,
-                    observed_ids=(existing_item.uid,),
-                )
                 await self._async_refresh_after_mutation(existing_item.uid, store_ids, store_names)
                 await self._async_get_retry_item(existing_item.uid, item.summary, creation_key)
                 selected = self._confirm_item_category(
@@ -1001,6 +1021,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 and quantity is None
                 and category_resolution is None
                 and store_ids is None
+                and item_id is None
             ):
                 created = await self._async_call_client(
                     "create todo item",
@@ -1034,7 +1055,14 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         try:
             if store_ids is not None:
                 self._confirm_item_stores(created.id, store_ids, store_names)
+            if creation_key is not None:
                 self._confirm_item_category(created.id, category, category_id, category_set_id)
+            if confirm_active and not any(
+                item.id == created.id and not item.is_checked for item in self.shopping_list.items
+            ):
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="item_add_unconfirmed"
+                )
         except HomeAssistantError:
             if (
                 creation_key is not None
@@ -1056,7 +1084,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         name: str, creation_key: str | None,
         category_selector: tuple[str | None, str | None, str | None] | None,
     ) -> None:
-        """Make a reused item active and confirm it for store-aware actions."""
+        """Reopen a reused item and confirm it when the add is tracked for retry."""
         retry_args = (name, store_ids, store_names, category_selector) if creation_key is not None else ()
         await self._async_call_client(
             "uncheck reused todo item", self._client.uncheck_item, self._list_id, item_id,
@@ -1065,7 +1093,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         await self._async_refresh_after_mutation(item_id, store_ids, store_names)
         if creation_key is not None and item_id is not None:
             await self._async_get_retry_item(item_id, name, creation_key)
-        if store_ids is not None and not any(
+        if creation_key is not None and not any(
             item.id == item_id and not item.is_checked
             for item in self.shopping_list.items
         ):

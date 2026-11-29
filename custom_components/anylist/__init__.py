@@ -5,7 +5,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import timedelta
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 
@@ -23,7 +23,10 @@ from homeassistant.exceptions import (
     HomeAssistantError,
 )
 from homeassistant.helpers import config_validation as cv, device_registry as dr
-from homeassistant.helpers.service import async_register_platform_entity_service
+from homeassistant.helpers.service import (
+    async_register_platform_entity_service,
+    remove_entity_service_fields,
+)
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .client import (
@@ -106,6 +109,9 @@ from .sync_storage import (
     async_create_client,
     async_remove_sync_store,
 )
+
+if TYPE_CHECKING:
+    from .todo import AnyListTodoEntity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1115,6 +1121,13 @@ def _async_register_services(hass: HomeAssistant) -> None:
     )
 
 
+async def _async_add_item(entity: AnyListTodoEntity, call: ServiceCall) -> ServiceResponse:
+    """Require a confirmed active UID when the caller requests a response."""
+    return await entity.async_add_item(
+        **remove_entity_service_fields(call), confirm_active=call.return_response,
+    )
+
+
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Set up the AnyList integration."""
     _async_register_services(hass)
@@ -1133,7 +1146,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             vol.Exclusive(ATTR_CATEGORY_ID, "category_selector"): cv.string,
             vol.Optional(ATTR_CATEGORY_SET_ID): cv.string,
         },
-        func="async_add_item",
+        func=_async_add_item,
         supports_response=SupportsResponse.OPTIONAL,
     )
     async_register_platform_entity_service(

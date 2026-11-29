@@ -181,6 +181,9 @@
     "item_stores_unconfirmed": {
       "message": "The requested stores could not be confirmed after refreshing AnyList. Check the item before trying again."
     },
+    "item_add_unconfirmed": {
+      "message": "The new item could not be confirmed active after refreshing AnyList. Repeat the same action to retry."
+    },
     "item_uncheck_unconfirmed": {
       "message": "The item is still checked off in AnyList. Retry the same action to make it active."
     },
