@@ -508,18 +508,25 @@ def test_store_catalog_and_membership_survive_restore_and_delta(monkeypatch):
     original_stores = costco + wire._field_message(
         9, market + wire._field_string(4, "Market")
     )
-    market_filter = wire._field_message(
-        11,
+    market_filter = (
         wire._field_string(1, "market-items")
         + wire._field_string(5, "market")
         + wire._field_bool(6, True)
-        + wire._field_bool(9, True),
+        + wire._field_bool(9, True)
     )
     initial = wire._field_message(1, raw_list(items=[item])) + wire._field_message(
-        6, metadata(full=True, extra=original_stores + market_filter)
+        6, metadata(
+            full=True,
+            extra=original_stores + wire._field_message(
+                11, market_filter + wire._field_string(4, "Market Items"),
+            ),
+        )
     )
     renamed = wire._field_message(9, market + wire._field_string(4, "Fish Market"))
-    delta = wire._field_message(6, metadata(clock=2, extra=renamed))
+    renamed_filter = wire._field_message(
+        11, market_filter + wire._field_string(4, "Fish Counter"),
+    )
+    delta = wire._field_message(6, metadata(clock=2, extra=renamed + renamed_filter))
     HttpQueue(
         monkeypatch,
         [
@@ -534,7 +541,8 @@ def test_store_catalog_and_membership_survive_restore_and_delta(monkeypatch):
     assert before.items[0].store_ids == ["market"]
     assert before.store_filters == {
         "market-items": wire.ListStoreFilter(
-            ["market"], includes_unassigned_items=True, shows_all_items=True
+            ["market"], includes_unassigned_items=True, shows_all_items=True,
+            name="Market Items",
         )
     }
 
@@ -544,7 +552,12 @@ def test_store_catalog_and_membership_survive_restore_and_delta(monkeypatch):
     [after] = restored.get_lists()
     assert after.stores == {"costco": "Costco", "market": "Fish Market"}
     assert after.items[0].store_ids == ["market"]
-    assert after.store_filters == before.store_filters
+    assert after.store_filters == {
+        "market-items": wire.ListStoreFilter(
+            ["market"], includes_unassigned_items=True, shows_all_items=True,
+            name="Fish Counter",
+        ),
+    }
 
 
 def test_bad_delta_is_replaced_without_advancing_its_invalid_cursor(monkeypatch):

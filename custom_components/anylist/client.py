@@ -171,11 +171,12 @@ class ListItem:
 
 @dataclass(slots=True)
 class ListStoreFilter:
-    """The store memberships and visibility settings of an AnyList filter."""
+    """The name, store memberships, and visibility settings of an AnyList filter."""
 
     store_ids: list[str]
     includes_unassigned_items: bool = False
     shows_all_items: bool = False
+    name: str | None = None
 
 
 @dataclass(slots=True)
@@ -899,6 +900,7 @@ def _parse_shopping_lists_response(data: bytes) -> list[ShoppingList]:
                 store_ids=_string_values(record, 5),
                 includes_unassigned_items=_first_bool(record, 6),
                 shows_all_items=_first_bool(record, 9),
+                name=_first_string(record, 4),
             )
             for filter_id, record in _list_store_records(list_data, 11, list_id).items()
         }

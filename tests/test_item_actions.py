@@ -55,6 +55,7 @@ class ItemActionsClient(FakeAnyListClient):
                 [store_id],
                 includes_unassigned_items=self.filter_includes_unassigned,
                 shows_all_items=self.filter_shows_all,
+                name=f"{name} Items",
             )
         if self.fail_store_response:
             raise TimeoutError("Store saved before the request timed out")
@@ -268,6 +269,209 @@ async def test_reuse_checked_item(
     assert _stores(hass, "item-1") == ["Costco"]
 
 
+@pytest.mark.parametrize("details", [{}, {"notes": "For tomorrow"}, {"stores": ["Costco"]}])
+async def test_add_item_response_identifies_the_new_line(
+    hass: HomeAssistant, action_client: ItemActionsClient, details: dict[str, Any],
+) -> None:
+    """Return the created UID even when an open item has the same name."""
+    original = action_client.lists[0].items[0]
+    original.is_checked = False
+    response = await hass.services.async_call(
+        DOMAIN,
+        "add_item",
+        {"entity_id": ENTITY, "name": original.name, **details},
+        blocking=True,
+        return_response=True,
+    )
+    before, after = action_client.lists[0].items
+    assert before.id != after.id
+    assert response == {ENTITY: {"uid": after.id, "created": True}}
+
+
+async def test_add_item_response_identifies_a_reopened_line(
+    hass: HomeAssistant, action_client: ItemActionsClient,
+) -> None:
+    """Report the checked match even when another open line has the same name."""
+    action_client.lists[0].items.insert(0, fake_item("same-name", "Milk"))
+    response = await hass.services.async_call(
+        DOMAIN,
+        "add_item",
+        {"entity_id": ENTITY, "name": "milk"},
+        blocking=True,
+        return_response=True,
+    )
+    assert response == {ENTITY: {"uid": "item-1", "created": False}}
+    assert len(action_client.lists[0].items) == 2
+    assert not action_client.lists[0].items[1].is_checked
+
+
+@pytest.mark.parametrize("stores", [{}, {"stores": "Costco"}])
+@pytest.mark.parametrize("reuse", [False, True])
+async def test_add_item_response_on_retry_after_reload(
+    hass: HomeAssistant, action_client: ItemActionsClient, reuse: bool, stores: dict[str, Any],
+) -> None:
+    """A retry reports the original item and creation outcome after a lost reply."""
+    request = {"entity_id": ENTITY, "name": "Milk" if reuse else "Salmon", **stores}
+    method = "uncheck_item" if reuse else "add_item_with_details"
+    write = getattr(action_client, method)
+
+    def save_then_timeout(*args: Any) -> None:
+        """Apply the write once before losing its acknowledgement."""
+        write(*args)
+        raise TimeoutError("Item saved before the request timed out")
+
+    with (
+        patch.object(action_client, method, side_effect=save_then_timeout) as lost_reply,
+        pytest.raises(HomeAssistantError),
+    ):
+        await hass.services.async_call(
+            DOMAIN, "add_item", request, blocking=True, return_response=True,
+        )
+    lost_reply.assert_called_once()
+    saved = action_client.lists[0].items[-1]
+    await _reload_client(hass, action_client)
+    response = await hass.services.async_call(
+        DOMAIN, "add_item", request, blocking=True, return_response=True,
+    )
+    assert response == {ENTITY: {"uid": saved.id, "created": not reuse}}
+    assert len(action_client.lists[0].items) == (1 if reuse else 2)
+    assert not saved.is_checked
+
+
+@pytest.mark.parametrize("visible", [False, True])
+async def test_add_item_response_requires_an_active_saved_uid(
+    hass: HomeAssistant, action_client: ItemActionsClient, visible: bool,
+) -> None:
+    """An unrelated active line or a checked readback cannot confirm the add."""
+    shopping_list = action_client.lists[0]
+    original = shopping_list.items[0]
+    original.is_checked = False
+    add = action_client.add_item_with_details
+    added_ids = []
+
+    def add_unconfirmed(*args: Any) -> Any:
+        """Acknowledge the submitted UID, while leaving no active item with that ID."""
+        saved = add(*args)
+        added_ids.append(saved.id)
+        if visible:
+            saved.is_checked = True
+        else:
+            shopping_list.items.pop()
+        return saved
+
+    request = {"entity_id": ENTITY, "name": original.name, "notes": "Bridge item"}
+    with (
+        patch.object(action_client, "add_item_with_details", side_effect=add_unconfirmed),
+        pytest.raises(HomeAssistantError) as error,
+    ):
+        await hass.services.async_call(
+            DOMAIN, "add_item", request, blocking=True, return_response=True,
+        )
+    assert error.value.translation_key == "item_add_unconfirmed"
+    [uid] = added_ids
+    if not visible:
+        # The other item must not become the target of the interrupted add.
+        original.is_checked = True
+    await _reload_client(hass, action_client)
+    response = await hass.services.async_call(
+        DOMAIN, "add_item", request, blocking=True, return_response=True,
+    )
+    assert response == {ENTITY: {"uid": uid, "created": True}}
+    assert [item.id for item in shopping_list.items] == [original.id, uid]
+    assert not shopping_list.items[-1].is_checked
+    assert original.details == "Bakery"
+    assert original.is_checked is not visible
+
+
+async def test_add_item_response_requires_uncheck_confirmation(
+    hass: HomeAssistant, action_client: ItemActionsClient,
+) -> None:
+    """An ignored uncheck must fail instead of returning a checked item as active."""
+    request = {"entity_id": ENTITY, "name": "Milk"}
+    with patch.object(action_client, "uncheck_item"), pytest.raises(HomeAssistantError) as error:
+        await hass.services.async_call(
+            DOMAIN, "add_item", request, blocking=True, return_response=True,
+        )
+    assert error.value.translation_key == "item_uncheck_unconfirmed"
+    await _reload_client(hass, action_client)
+    response = await hass.services.async_call(
+        DOMAIN, "add_item", request, blocking=True, return_response=True,
+    )
+    assert response == {ENTITY: {"uid": "item-1", "created": False}}
+    [item] = action_client.lists[0].items
+    assert not item.is_checked
+
+
+async def test_add_item_still_works_without_requesting_a_response(
+    hass: HomeAssistant, action_client: ItemActionsClient,
+) -> None:
+    """Preserve the existing action contract when no response is requested."""
+    result = await hass.services.async_call(
+        DOMAIN, "add_item", {"entity_id": ENTITY, "name": "Bread"}, blocking=True,
+    )
+    assert result is None
+    assert action_client.lists[0].items[-1].name == "Bread"
+
+
+@pytest.mark.parametrize("target", [[ENTITY, "todo.anylist_hardware"], "all"])
+async def test_add_item_response_rejects_multiple_lists(
+    hass: HomeAssistant, action_client: ItemActionsClient, target: list[str] | str,
+) -> None:
+    """Reject response fan-out before writes and keep ordinary multi-list adds."""
+    action_client.lists.append(fake_list("list-2", "Hardware", items=[]))
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    await entry.runtime_data.coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get("todo.anylist_hardware") is not None
+    request = {"entity_id": target, "name": "Bread"}
+    with pytest.raises(ServiceValidationError) as error:
+        await hass.services.async_call(
+            DOMAIN, "add_item", request, blocking=True, return_response=True,
+        )
+    assert error.value.translation_key == "item_add_single_entity_id"
+    assert not any(action.startswith("add_item") for action, _ in action_client.calls)
+
+    assert await hass.services.async_call(DOMAIN, "add_item", request, blocking=True) is None
+    assert {args[0] for action, args in action_client.calls if action == "add_item"} == {
+        "list-1", "list-2",
+    }
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"entity_id": [ENTITY, "todo.anylist_hardware"]},
+        {"entity_id": "all"},
+        {"entity_id": ENTITY, "area_id": "missing-area"},
+    ],
+)
+async def test_add_item_response_rejects_targets_that_can_change_lists(
+    hass: HomeAssistant, action_client: ItemActionsClient, target: dict[str, Any],
+) -> None:
+    """Reject indirect and compound targets even when just one list is available."""
+    [groceries] = action_client.lists
+    hardware = fake_list("list-2", "Hardware", items=[])
+    action_client.lists.append(hardware)
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    coordinator = entry.runtime_data.coordinator
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    for shopping_list in (groceries, hardware):
+        action_client.lists = [shopping_list]
+        await coordinator.async_refresh()
+        with (
+            pytest.raises(HomeAssistantError) as error,
+            patch.object(action_client, "add_item_with_details") as write,
+        ):
+            await hass.services.async_call(
+                DOMAIN, "add_item", {"name": "Bread", **target}, blocking=True,
+                return_response=True,
+            )
+        write.assert_not_called()
+        if "area_id" not in target or shopping_list is groceries:
+            assert error.value.translation_key == "item_add_single_entity_id"
+
+
 async def test_add_item_with_stores(
     hass: HomeAssistant, action_client: ItemActionsClient
 ) -> None:
@@ -326,10 +530,19 @@ async def test_create_store_and_assign_an_item(
     assert response[ENTITY] == {"id": store_id, "name": "Bakery"}
     assert other_list.stores == {"other": "Bakery"}
     assert action_client.lists[0].store_filters == {
-        filter_id: ListStoreFilter([store_id])
+        filter_id: ListStoreFilter([store_id], name="Bakery Items")
     }
     assert hass.states.get(ENTITY).attributes["available_stores"] == [
         "Bakery", "Costco", "Fish Market"
+    ]
+    assert hass.states.get(ENTITY).attributes["available_filters"] == [
+        {
+            "id": filter_id,
+            "name": "Bakery Items",
+            "stores": ["Bakery"],
+            "includes_unassigned_items": False,
+            "shows_all_items": False,
+        },
     ]
     await _call(hass, "add_item", name="Bread", stores=["Bakery"])
     assert _stores(hass, action_client.lists[0].items[-1].id) == ["Bakery"]
@@ -470,7 +683,9 @@ async def test_deleted_creation_uses_fresh_ids_after_cleanup_fails(
         [store_id] = [key for key, name in shopping_list.stores.items() if name == "Bakery"]
         [filter_id] = shopping_list.store_filters
         assert not removed_ids.intersection((store_id, filter_id))
-        assert shopping_list.store_filters[filter_id] == ListStoreFilter([store_id])
+        assert shopping_list.store_filters[filter_id] == ListStoreFilter(
+            [store_id], name="Bakery Items",
+        )
 
 
 @pytest.mark.parametrize(
@@ -912,7 +1127,7 @@ async def test_retry_a_partially_created_store(
         "market": "Fish Market", "costco": "Costco", store_id: "Bakery"
     }
     assert action_client.lists[0].store_filters == {
-        filter_id: ListStoreFilter([store_id])
+        filter_id: ListStoreFilter([store_id], name="Bakery Items")
     }
     calls = [args for action, args in action_client.calls if action == "create_store"]
     assert calls == [first_call, first_call]
@@ -1005,7 +1220,9 @@ async def test_store_retry_refreshes_the_filter_after_pending_lookup(
     with patch.object(sync_store, "async_get_pending_creation", side_effect=get_then_remove_filter):
         await _call(hass, "create_store", name="Bakery")
     [store_id] = [key for key, name in shopping_list.stores.items() if name == "Bakery"]
-    assert list(shopping_list.store_filters.values()) == [ListStoreFilter([store_id])]
+    assert list(shopping_list.store_filters.values()) == [
+        ListStoreFilter([store_id], name="Bakery Items")
+    ]
 
 
 @pytest.mark.parametrize("deleted", [False, True])
@@ -1104,7 +1321,9 @@ async def test_retry_replaces_store_records_deleted_after_readback(
     ][1:]
     assert (new_store_id != store_id) == remove_store
     assert new_filter_id != filter_id
-    assert shopping_list.store_filters == {new_filter_id: ListStoreFilter([new_store_id])}
+    assert shopping_list.store_filters == {
+        new_filter_id: ListStoreFilter([new_store_id], name="Bakery Items")
+    }
     assert shopping_list.stores == {
         "market": "Fish Market", "costco": "Costco", new_store_id: "Bakery"
     }

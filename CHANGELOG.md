@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Return the item UID and whether a checked item was reused when an automation
+  requests a response from `anylist.add_item`.
+- Expose shopping list filters and their visibility settings in
+  `available_filters`.
+
 ## 0.14.0 - 2026-11-28
 
 - Assign stores with `anylist.add_item` and `anylist.update_item`. Pass a single
