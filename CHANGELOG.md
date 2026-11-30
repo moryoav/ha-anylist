@@ -2,12 +2,17 @@
 
 ## Unreleased
 
-- Return the item UID and whether a checked item was reused when an automation
-  requests a response from `anylist.add_item`.
-- Expose shopping list filters and their visibility settings in
-  `available_filters`.
-- Set or clear product UPCs in the item actions and read saved barcodes in
-  `items_by_category`.
+## 0.15.0 - 2026-11-30
+
+- Return the item's UID and a `created` flag when an automation requests a
+  response from `anylist.add_item`. The flag distinguishes a new item from a
+  checked item that was reopened.
+- Show filter names, assigned stores, and whether a filter includes unassigned
+  items or shows all items in the to-do entity's `available_filters` attribute.
+- Set or clear product UPCs with `anylist.add_item` and `anylist.update_item`.
+  Read saved barcodes in `items_by_category` with leading zeros preserved.
+
+Do you find this integration useful? Please [star it on GitHub](https://github.com/moryoav/ha-anylist) to make it easier for other users to find it.
 
 ## 0.14.0 - 2026-11-28
 
