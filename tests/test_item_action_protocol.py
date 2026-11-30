@@ -97,7 +97,7 @@ def test_add_item_sends_store_ids_on_the_new_item() -> None:
     category = api.ListCategory("dairy", "list-1", "main", "Dairy", "dairy")
     new_item = client.add_item_to_category(
         "list-1", "Milk", category, details="Whole milk", store_ids=["costco", "market"],
-        item_id="original-item",
+        item_id="original-item", product_upc="001234567890",
     )
     [(endpoint, body)] = posts
     assert endpoint == "data/shopping-lists/update"
@@ -107,12 +107,85 @@ def test_add_item_sends_store_ids_on_the_new_item() -> None:
     )
     item = api._first_value(operation, 6)
     assert api._all_values(api._parse_fields(item), 16) == [b"costco", b"market"]
+    assert api._first_string(api._parse_fields(item), 30) == "001234567890"
     parsed = api._parse_list_item(item)
     assert (parsed.id, parsed.details, parsed.store_ids) == (
         "original-item", "Whole milk", ["costco", "market"]
     )
     assert parsed.category_assignment.category_id == "dairy"
     assert (new_item.id, new_item.store_ids) == (parsed.id, parsed.store_ids)
+    assert new_item.product_upc == parsed.product_upc == "001234567890"
+
+
+@pytest.mark.parametrize("with_category", [False, True])
+@pytest.mark.parametrize(
+    ("original", "requested", "changes"),
+    [
+        (None, "001234567890", True),
+        ("0123", "", True),
+        ("0123", "0123", False),
+        (None, "", False),
+    ],
+)
+def test_upc_updates_use_the_dedicated_operation(
+    with_category: bool, original: str | None, requested: str, changes: bool,
+) -> None:
+    """Send the current and requested UPC separately from other item fields."""
+    client = _client()
+    raw_item = api._field_string(1, "item-1") + api._field_string(30, original)
+    client._find_raw_list_item = lambda *_: raw_item
+    posts = []
+    client.post = lambda endpoint, payload: posts.append((endpoint, payload))
+    if with_category:
+        category = api.ListCategory("dairy", "list-1", "main", "Dairy", "dairy")
+        client.update_item_category("list-1", "item-1", category, product_upc=requested)
+    else:
+        client.update_item_details("list-1", "item-1", product_upc=requested)
+    if not changes and not with_category:
+        assert posts == []
+        return
+    [(endpoint, body)] = posts
+    assert endpoint == "data/shopping-lists/update"
+    operations = [
+        api._parse_fields(raw)
+        for raw in api._all_values(api._parse_fields(body), 1)
+    ]
+    handlers = [
+        api._first_string(api._parse_fields(api._first_value(operation, 1)), 2)
+        for operation in operations
+    ]
+    expected = ["update-list-item-category-assignment"] if with_category else []
+    if changes:
+        expected.append("set-list-item-product-upc")
+        barcode = operations[-1]
+        assert api._first_string(barcode, 2) == "list-1"
+        assert api._first_string(barcode, 3) == "item-1"
+        assert api._first_string(barcode, 4) == requested
+        assert api._first_string(barcode, 5) == original
+        assert 6 not in barcode
+    assert handlers == expected
+
+
+@pytest.mark.parametrize(
+    ("saved", "requested", "accepted"),
+    [("00123", "00123", True), (None, "", True), (None, "00123", False)],
+)
+def test_guarded_uncheck_verifies_the_current_upc(
+    saved: str | None, requested: str, accepted: bool,
+) -> None:
+    """A UPC removed after the coordinator refresh must stop the uncheck."""
+    client = _client()
+    raw_item = api._field_string(1, "item-1") + api._field_string(30, saved)
+    reads, posts = _capture_uncheck(client, raw_item)
+    if accepted:
+        client.uncheck_item("list-1", "item-1", product_upc=requested)
+        assert len(posts) == 1
+    else:
+        with pytest.raises(api.AnyListItemConfirmationError) as exc:
+            client.uncheck_item("list-1", "item-1", product_upc=requested)
+        assert exc.value.reason == "item_upc_unconfirmed"
+        assert posts == []
+    assert reads == [("lists", True)]
 
 
 @pytest.mark.parametrize("categorized", [False, True])

@@ -6,6 +6,8 @@
   requests a response from `anylist.add_item`.
 - Expose shopping list filters and their visibility settings in
   `available_filters`.
+- Set or clear product UPCs in the item actions and read saved barcodes in
+  `items_by_category`.
 
 ## 0.14.0 - 2026-11-28
 

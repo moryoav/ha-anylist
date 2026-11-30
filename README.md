@@ -185,7 +185,7 @@ data:
 `item` accepts an exact, case-sensitive name or the item UID returned by
 `todo.get_items`. If names are duplicated, use the UID to select the intended
 item. Supply at least one of `quantity`, `notes`, `category`, `category_id`, or
-`stores`. Omit fields you want to keep.
+`stores` or `product_upc`. Omit fields you want to keep.
 To clear a field, pass an empty string, for example `quantity: ""`. Clearing
 quantity does not clear notes, and clearing notes does not clear quantity.
 
@@ -282,6 +282,41 @@ data:
   item: Salmon
   stores: [Fish Market, Costco]
 ```
+
+### Track Items by Barcode
+
+Use `product_upc` with `anylist.add_item` or `anylist.update_item`. Pass the
+barcode as text with digits only. Quote it in YAML to preserve leading zeros.
+
+```yaml
+action: anylist.add_item
+target:
+  entity_id: todo.anylist_groceries
+data:
+  name: Milk
+  product_upc: "001234567890"
+```
+
+Capture a scanned barcode as text so its leading zeros are available to the
+automation. Template the entire `data` mapping to keep the value as text.
+
+```yaml
+action: anylist.add_item
+target:
+  entity_id: todo.anylist_groceries
+data: >-
+  {{ {'name': 'Milk', 'product_upc': scanned_upc | string} }}
+```
+
+The `items_by_category` attribute exposes `product_upc` on each item that has
+a barcode, including checked items. It remains on the same item if you rename
+or check it off in AnyList. Omit `product_upc` to preserve the barcode when
+updating or reusing a checked item, or pass `product_upc: ""` to clear it.
+
+When adding with a UPC, target one AnyList to-do entity by its `entity_id`.
+For recovery after an error or a lost response, follow
+[Retry an Unfinished Add](#retry-an-unfinished-add). The same rules apply
+when the UPC add runs without a response variable.
 
 ### Discover and Choose Categories
 

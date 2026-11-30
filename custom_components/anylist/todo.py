@@ -230,6 +230,8 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 }
                 if store_names:
                     item_state["stores"] = sorted(store_names)
+                if product_upc := getattr(item, "product_upc", None):
+                    item_state["product_upc"] = product_upc
                 groups[category_name].append(item_state)
 
             if "Uncategorized" in group_order:
@@ -356,6 +358,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         category_id: str | None = None,
         category_set_id: str | None = None,
         stores: list[str] | None = None,
+        product_upc: str | None = None,
         *,
         confirm_active: bool = False,
     ) -> dict[str, str | bool]:
@@ -365,7 +368,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         supplied empty strings clear them. The description stays read only.
         A supplied category overrides known categorization, including on a
         reused checked item. Invalid or ambiguous categories reject the action.
-        A supplied store list replaces the reused item's memberships.
+        Supplied stores or a UPC replace those values on a reused item.
         Require an active UID in readback when a response is requested. A
         resumed add reports the original creation or checked-item reuse.
         """
@@ -379,9 +382,15 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             creation_key = None
             creation_aliases: tuple[str, ...] = ()
             item_id = None
-            if store_ids is not None or confirm_active:
+            keep_retry_uid = confirm_active or product_upc is not None
+            if store_ids is not None or keep_retry_uid:
                 # A store can be renamed or recreated while a retry is pending.
-                item_fields = (name, quantity, notes, category, category_id, category_set_id)
+                item_fields: tuple[str | None, ...] = (
+                    name, quantity, notes, category, category_id, category_set_id,
+                )
+                if product_upc is not None:
+                    # Keep the original keys for store-aware adds without a UPC.
+                    item_fields += (product_upc,)
                 name_key = self._creation_key(
                     "item", *item_fields, None if stores is None else sorted(set(stores))
                 )
@@ -424,16 +433,22 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                         notes_change = (
                             notes if reusing and notes != (saved.details or "") else None
                         )
+                        upc_change = (
+                            product_upc
+                            if product_upc is not None and product_upc != (saved.product_upc or "")
+                            else None
+                        )
                         stores_changed = store_ids is not None and set(saved.store_ids) != set(store_ids)
                         if stores_changed or any(
                             change is not None
-                            for change in (category_change, quantity_change, notes_change)
+                            for change in (category_change, quantity_change, notes_change, upc_change)
                         ):
                             await self._async_update_item_fields(
                                 saved, quantity_change, notes_change, category_change, store_ids, stores,
+                                product_upc=upc_change,
                                 expected_item_name=name, rename_retry_key=creation_key,
                             )
-                            await self._async_refresh_after_mutation(item_id, store_ids, stores)
+                            await self._async_refresh_after_mutation(item_id, store_ids, stores, product_upc)
                             saved = await self._async_get_retry_item(item_id, name, creation_key)
                             selected = self._confirm_item_category(
                                 item_id, category, category_id, category_set_id
@@ -444,6 +459,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                                 creation_key=creation_key,
                                 category_selector=(category, category_id, category_set_id)
                                 if selected is not None else None,
+                                product_upc=product_upc,
                             )
                             self._confirm_item_category(item_id, category, category_id, category_set_id)
                         await sync_store.async_finish_pending_creation(creation_key)
@@ -454,9 +470,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                         creation_key = name_key
                         item_id = None
 
-            # A response retry must keep its reserved UID even if a different
-            # same-named item has since been checked off.
-            if item_id is None or not confirm_active:
+            # Keep the reserved UID for response and UPC retries even if a
+            # different same-named item has since been checked off.
+            if item_id is None or not keep_retry_uid:
                 matches = [
                     item for item in self.shopping_list.items
                     if item.is_checked and item.name.lower() == name.lower()
@@ -479,6 +495,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 creation_key=creation_key,
                 creation_aliases=creation_aliases,
                 item_id=item_id,
+                product_upc=product_upc,
                 confirm_active=confirm_active,
             )
 
@@ -753,17 +770,18 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         category_id: str | None = None,
         category_set_id: str | None = None,
         stores: list[str] | None = None,
+        product_upc: str | None = None,
     ) -> None:
         """Update one item by UID or exact name without changing other fields.
 
         At least one field must be supplied. Omitted fields are preserved and
-        empty strings clear quantity or notes. An empty list clears stores.
+        empty strings clear quantity, notes, or the UPC. An empty list clears stores.
         Duplicate item names require a UID.
         A supplied category is an explicit move within its set. Validate it
         before changing any field, and preserve assignments in all other sets.
         """
         if all(
-            value is None for value in (quantity, notes, category, category_id, stores)
+            value is None for value in (quantity, notes, category, category_id, stores, product_upc)
         ):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="item_fields_required"
@@ -786,9 +804,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             store_ids = self._resolve_store_ids(stores)
             selected = self._resolve_item_category(category, category_id, category_set_id)
             await self._async_update_item_fields(
-                current, quantity, notes, selected, store_ids, stores
+                current, quantity, notes, selected, store_ids, stores, product_upc=product_upc,
             )
-            await self._async_refresh_after_mutation(current.id, store_ids, stores)
+            await self._async_refresh_after_mutation(current.id, store_ids, stores, product_upc)
 
     def _resolve_item_category(
         self, name: str | None, category_id: str | None, category_set_id: str | None
@@ -876,10 +894,11 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         store_ids: list[str] | None,
         store_names: list[str] | None,
         *,
+        product_upc: str | None = None,
         expected_item_name: str | None = None,
         rename_retry_key: str | None = None,
     ) -> None:
-        """Apply supplied details and stores, optionally with a category change."""
+        """Apply supplied details, stores, and UPC, with any category change."""
         if category is not None:
             await self._async_call_client(
                 "update todo category and supplied fields",
@@ -893,6 +912,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 store_ids,
                 store_names,
                 expected_item_name,
+                product_upc,
                 rename_retry_key=rename_retry_key,
             )
             return
@@ -907,6 +927,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             store_ids,
             store_names,
             expected_item_name,
+            product_upc,
             rename_retry_key=rename_retry_key,
         )
 
@@ -923,9 +944,10 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         creation_key: str | None = None,
         creation_aliases: tuple[str, ...] = (),
         item_id: str | None = None,
+        product_upc: str | None = None,
         confirm_active: bool = False,
     ) -> dict[str, str | bool]:
-        """Apply category and store choices, then report the affected item's UID."""
+        """Apply the requested fields and report the affected item's UID."""
         selected = self._resolve_item_category(category, category_id, category_set_id)
         # Check for existing checked-off item with same name (case insensitive)
         existing_item = (
@@ -952,6 +974,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 or quantity is not None
                 or item.description is not None
                 or store_ids is not None
+                or product_upc is not None
             ):
                 current = next(
                     candidate
@@ -960,6 +983,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 )
                 await self._async_update_item_fields(
                     current, quantity, item.description, selected, store_ids, store_names,
+                    product_upc=product_upc,
                     expected_item_name=item.summary if creation_key is not None else None,
                     rename_retry_key=creation_key,
                 )
@@ -969,7 +993,9 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 item.summary,
             )
             if creation_key is not None:
-                await self._async_refresh_after_mutation(existing_item.uid, store_ids, store_names)
+                await self._async_refresh_after_mutation(
+                    existing_item.uid, store_ids, store_names, product_upc,
+                )
                 await self._async_get_retry_item(existing_item.uid, item.summary, creation_key)
                 selected = self._confirm_item_category(
                     existing_item.uid, category, category_id, category_set_id
@@ -979,6 +1005,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 name=item.summary, creation_key=creation_key,
                 category_selector=(category, category_id, category_set_id)
                 if selected is not None else None,
+                product_upc=product_upc,
             )
             if creation_key is not None:
                 self._confirm_item_category(existing_item.uid, category, category_id, category_set_id)
@@ -1010,6 +1037,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 store_ids or (),
                 item_id,
                 store_names,
+                product_upc,
             )
         else:
             category_resolution = resolve_category_for_item(
@@ -1025,6 +1053,7 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 and category_resolution is None
                 and store_ids is None
                 and item_id is None
+                and product_upc is None
             ):
                 created = await self._async_call_client(
                     "create todo item",
@@ -1053,11 +1082,13 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 store_ids or (),
                 item_id,
                 store_names,
+                product_upc,
             )
         await self._async_refresh_list()
         try:
             if store_ids is not None:
                 self._confirm_item_stores(created.id, store_ids, store_names)
+            self._confirm_item_upc(created.id, product_upc)
             if creation_key is not None:
                 self._confirm_item_category(created.id, category, category_id, category_set_id)
             if confirm_active and not any(
@@ -1086,14 +1117,18 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         self, item_id: str | None, store_ids: list[str] | None, store_names: list[str] | None, *,
         name: str, creation_key: str | None,
         category_selector: tuple[str | None, str | None, str | None] | None,
+        product_upc: str | None = None,
     ) -> None:
         """Reopen a reused item and confirm it when the add is tracked for retry."""
-        retry_args = (name, store_ids, store_names, category_selector) if creation_key is not None else ()
+        retry_args = (
+            (name, store_ids, store_names, category_selector, product_upc)
+            if creation_key is not None else ()
+        )
         await self._async_call_client(
             "uncheck reused todo item", self._client.uncheck_item, self._list_id, item_id,
             *retry_args, rename_retry_key=creation_key,
         )
-        await self._async_refresh_after_mutation(item_id, store_ids, store_names)
+        await self._async_refresh_after_mutation(item_id, store_ids, store_names, product_upc)
         if creation_key is not None and item_id is not None:
             await self._async_get_retry_item(item_id, name, creation_key)
         if creation_key is not None and not any(
@@ -1209,11 +1244,23 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
     async def _async_refresh_after_mutation(
         self, item_id: str | None = None, store_ids: list[str] | None = None,
         store_names: list[str] | None = None,
+        product_upc: str | None = None,
     ) -> None:
-        """Publish the latest list and confirm any requested store membership."""
+        """Publish the latest list and confirm requested stores and UPC."""
         await self._async_refresh_list()
         if store_ids is not None:
             self._confirm_item_stores(item_id, store_ids, store_names)
+        self._confirm_item_upc(item_id, product_upc)
+
+    def _confirm_item_upc(self, item_id: str | None, product_upc: str | None) -> None:
+        """Require readback of the requested UPC on the exact item."""
+        if product_upc is not None and not any(
+            item.id == item_id and (item.product_upc or "") == product_upc
+            for item in self.shopping_list.items
+        ):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="item_upc_unconfirmed"
+            )
 
     def _confirm_item_stores(
         self, item_id: str | None, store_ids: list[str], store_names: list[str] | None

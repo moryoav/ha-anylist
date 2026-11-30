@@ -231,6 +231,7 @@ class FakeAnyListClient:
         store_ids: Sequence[str] = (),
         item_id: str | None = None,
         store_names: Sequence[str] | None = None,
+        product_upc: str | None = None,
     ) -> Any:
         """Record adding a detailed todo item."""
         self.calls.append(
@@ -246,6 +247,7 @@ class FakeAnyListClient:
             quantity=quantity,
             details=details,
             store_ids=list(store_ids),
+            product_upc=product_upc,
         )
         self.lists[0].items.insert(0 if at_top else len(self.lists[0].items), item)
         return item
@@ -339,6 +341,7 @@ def fake_item(
     category: str | None = None,
     category_assignment: Any | None = None,
     store_ids: list[str] | None = None,
+    product_upc: str | None = None,
 ) -> Any:
     """Return a fake AnyList item."""
     return SimpleNamespace(
@@ -351,6 +354,7 @@ def fake_item(
         category=category,
         category_assignment=category_assignment,
         store_ids=store_ids if store_ids is not None else [],
+        product_upc=product_upc,
     )
 
 

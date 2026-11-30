@@ -1,6 +1,6 @@
 add_item:
   name: Add item
-  description: Add an item or reuse a matching checked item. Set its quantity, notes, category, or stores.
+  description: Add an item or reuse a matching checked item. Set its quantity, notes, category, stores, or product UPC.
   target:
     entity:
       integration: anylist
@@ -33,6 +33,12 @@ add_item:
       selector:
         text:
           multiple: true
+    product_upc:
+      name: Product UPC
+      description: Barcode digits as text. Select one AnyList to-do entity directly. Quote the value in YAML to keep leading zeros. Omit to keep the current barcode, or use an empty string to clear it.
+      example: "001234567890"
+      selector:
+        text:
     category:
       name: Category
       description: Existing category name or match ID. Overrides known categorization, including on reused checked items. Invalid or ambiguous selections reject the action. Provide either this or category_id.
@@ -54,7 +60,7 @@ add_item:
 
 update_item:
   name: Update item
-  description: Change quantity, notes, a category assignment, or stores. Supply at least one field.
+  description: Change quantity, notes, a category assignment, stores, or the product UPC. Supply at least one field.
   target:
     entity:
       integration: anylist
@@ -87,6 +93,12 @@ update_item:
       selector:
         text:
           multiple: true
+    product_upc:
+      name: Product UPC
+      description: Barcode digits as text. Quote the value in YAML to keep leading zeros. Omit to keep the current barcode, or use an empty string to clear it.
+      example: "001234567890"
+      selector:
+        text:
     category:
       name: Category
       description: Category name or match ID for an explicit move. Unknown or ambiguous categories reject the entire action. Provide either this or category_id.
