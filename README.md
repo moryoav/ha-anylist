@@ -1,7 +1,7 @@
 # AnyList for Home Assistant
 
 [![Release][release-badge]][release-url]
-[![HACS][hacs-badge]][hacs-url]
+[![Marketplace][marketplace-badge]][marketplace-url]
 [![License][license-badge]][license-url]
 
 ---
@@ -35,16 +35,19 @@ AnyList is a shared grocery list and meal planning service. This integration bri
 
 ## Installation
 
-### HACS
+### Home Assistant Marketplace
 
-[![Open the AnyList HACS repository](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=moryoav&repository=ha-anylist&category=integration)
+[![Open AnyList in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=moryoav&repository=ha-anylist&category=integration)
 
-AnyList is available in the default HACS catalog, so no custom repository setup is required.
+AnyList is in the default catalog for the Marketplace, which is built into Home Assistant
+2026.11 and later.
 
-1. Select the button above, or open HACS and search for **AnyList** under **Integrations**.
-2. Select **AnyList** and choose **Download**.
-3. Restart Home Assistant.
-4. Add the integration from **Settings** -> **Devices & services** -> **Add integration** -> **AnyList**.
+1. Select the button above, or go to **Settings** -> **Marketplace**, search for
+   **AnyList**, and open the listing for `moryoav/ha-anylist`.
+2. Review and accept the Marketplace notice if prompted. Select **Install**, then
+   confirm by selecting **Install** again.
+3. Sign in to your AnyList account in the setup dialog. If you close it, go to
+   **Settings** -> **Devices & services** -> **Add integration** and search for **AnyList**.
 
 ### Manual
 
@@ -798,11 +801,17 @@ Enable **Meal Plan Calendar URL** in the integration options and reload the inte
 
 ## Removal
 
+For a Marketplace installation, open **Settings** -> **Marketplace** -> **Installed**
+and select **AnyList**. Open the three-dot menu and select **Uninstall**. Confirm the
+removal, or choose **Delete and uninstall** if AnyList is still configured. Restart Home
+Assistant if prompted.
+
+For a manual installation:
+
 1. In Home Assistant, go to **Settings** -> **Devices & services**.
-2. Open the **AnyList** integration entry.
-3. Delete the integration entry.
-4. If installed manually, remove `custom_components/anylist`.
-5. Restart Home Assistant.
+2. Open the **AnyList** integration entry and delete it.
+3. Remove `custom_components/anylist`.
+4. Restart Home Assistant.
 
 ## Requirements
 
@@ -824,8 +833,8 @@ This project is unofficial and is not affiliated with or endorsed by AnyList or 
 
 MIT
 
-[hacs-badge]: https://img.shields.io/badge/HACS-41BDF5.svg?style=flat-square
-[hacs-url]: #installation
+[marketplace-badge]: https://img.shields.io/badge/Marketplace-41BDF5.svg?style=flat-square
+[marketplace-url]: #home-assistant-marketplace
 [release-badge]: https://img.shields.io/github/v/release/moryoav/ha-anylist?style=flat-square
 [release-url]: https://github.com/moryoav/ha-anylist/releases/latest
 [license-badge]: https://img.shields.io/github/license/moryoav/ha-anylist?style=flat-square

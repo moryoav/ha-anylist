@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updated the README with Home Assistant Marketplace installation and removal steps.
+
 ## 0.15.0 - 2026-11-30
 
 - Return the item's UID and a `created` flag when an automation requests a
