@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass
 from typing import Any
 from unittest.mock import patch
 
@@ -603,6 +604,47 @@ async def test_each_list_has_its_own_device(
     assert device_registry.async_get(account.id) is not None
     assert entity_registry.async_get(TODO_ENTITY).device_id == list_device.id
     assert "DeviceInfo.keys()" not in caplog.text
+
+
+async def test_account_setup_accepts_dataclass_device_info(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the dataclass registration path on the older Core used by CI."""
+
+    @dataclass
+    class AccountDeviceInfo:
+        """Account device info with the fields required by this test."""
+
+        identifiers: set[tuple[str, str]]
+        name: str
+
+    def async_get_or_create_from_info(
+        registry: dr.DeviceRegistry,
+        *,
+        config_entry_id: str,
+        device_info: AccountDeviceInfo,
+    ) -> dr.DeviceEntry:
+        """Register the dataclass through the test Core's device registry."""
+        return registry.async_get_or_create(
+            config_entry_id=config_entry_id, **asdict(device_info)
+        )
+
+    entry = _mock_entry()
+    account_info = AccountDeviceInfo({(DOMAIN, entry.entry_id)}, "AnyList")
+    monkeypatch.setattr(
+        "custom_components.anylist.account_device_info", lambda _: account_info
+    )
+    monkeypatch.setattr(
+        dr.DeviceRegistry,
+        "async_get_or_create_from_info",
+        async_get_or_create_from_info,
+        raising=False,
+    )
+
+    await _setup(hass, entry, FakeAnyListClient(lists=[]))
+
+    account = get_device(hass, entry, (DOMAIN, entry.entry_id))
+    assert account is not None and account.name == "AnyList"
 
 
 async def test_get_device_matches_home_assistant_version(
