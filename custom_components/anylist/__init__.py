@@ -1316,9 +1316,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     # Shopping list devices are reached through the account device.
-    dr.async_get(hass).async_get_or_create(
-        config_entry_id=entry.entry_id, **account_device_info(entry)
-    )
+    device_registry = dr.async_get(hass)
+    device_info = account_device_info(entry)
+    if isinstance(device_info, dict):
+        # Before Home Assistant 2026.11, DeviceInfo was a TypedDict.
+        device_registry.async_get_or_create(
+            config_entry_id=entry.entry_id, **device_info
+        )
+    else:
+        device_registry.async_get_or_create_from_info(
+            config_entry_id=entry.entry_id, device_info=device_info
+        )
     _async_remove_stale_devices(hass, entry, coordinator.data.get("lists", []))
 
     platforms = get_platforms(entry)

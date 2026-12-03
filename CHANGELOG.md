@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.15.1 - 2026-12-03
 
+- Fixed the device registration warning on Home Assistant 2026.12 and later.
 - Updated the README with Home Assistant Marketplace installation and removal steps.
 
 ## 0.15.0 - 2026-11-30

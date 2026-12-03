@@ -569,10 +569,14 @@ async def test_select_setup_adds_dynamic_lists(hass: HomeAssistant) -> None:
     assert len(entities) == 4
 
 
-async def test_each_list_has_its_own_device(hass: HomeAssistant) -> None:
-    """Every list is a device holding its list and settings, under the account."""
+async def test_each_list_has_its_own_device(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Register the account and its list devices without warnings across reloads."""
     entry = _mock_entry()
-    await _setup(hass, entry, FakeAnyListClient(lists=[fake_list("list-1", "Groceries")]))
+    client = FakeAnyListClient(lists=[fake_list("list-1", "Groceries")])
+    await _setup(hass, entry, client)
+    device_registry = dr.async_get(hass)
     entity_registry = er.async_get(hass)
 
     account = get_device(hass, entry, (DOMAIN, entry.entry_id))
@@ -588,6 +592,17 @@ async def test_each_list_has_its_own_device(hass: HomeAssistant) -> None:
         for entity in er.async_entries_for_device(entity_registry, list_device.id)
     } == {TODO_ENTITY, SORT_ORDER_ENTITY, POSITION_ENTITY}
     assert hass.states.get(TODO_ENTITY).name == "AnyList Groceries"
+
+    with patch("custom_components.anylist.AnyListClient.login", return_value=client):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    reloaded_list = device_registry.async_get(list_device.id)
+    assert reloaded_list is not None
+    assert reloaded_list.via_device_id == account.id
+    assert device_registry.async_get(account.id) is not None
+    assert entity_registry.async_get(TODO_ENTITY).device_id == list_device.id
+    assert "DeviceInfo.keys()" not in caplog.text
 
 
 async def test_get_device_matches_home_assistant_version(
