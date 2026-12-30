@@ -60,7 +60,9 @@ async def async_get_config_entry_diagnostics(
                 }
                 for shopping_list in lists
             },
-            "favourites_count": len(favourites),
+            "favourites_count": sum(
+                len(favourites_list.items) for favourites_list in favourites
+            ),
             "meal_plan_calendar_enabled": entry.options.get(
                 CONF_MEAL_PLAN_CALENDAR,
                 entry.data.get(CONF_MEAL_PLAN_CALENDAR, False),

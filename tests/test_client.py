@@ -178,10 +178,10 @@ def test_client_parses_user_data() -> None:
     assert shopping_list.items[0].product_upc == "123"
     assert client.get_list_by_id("list-1").name == shopping_list.name
 
-    favourites = client.get_favourites()
-    assert favourites[0].name == "Milk"
-    assert favourites[0].quantity == "2"
-    assert client.get_favourites_lists()[0].shopping_list_id == "list-1"
+    favourites_list = client.get_favourites_lists()[0]
+    assert favourites_list.shopping_list_id == "list-1"
+    assert favourites_list.items[0].name == "Milk"
+    assert favourites_list.items[0].quantity == "2"
 
     recipe = client.get_recipe_by_name("Weeknight Pasta")
     assert recipe.id == "recipe-1"

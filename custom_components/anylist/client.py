@@ -220,6 +220,7 @@ class FavouriteItem:
     quantity: str | None = None
     details: str | None = None
     category: str | None = None
+    category_assignments: list[ItemCategoryAssignment] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -909,21 +910,19 @@ def _parse_shopping_lists_response(data: bytes) -> list[ShoppingList]:
 
 
 def _parse_favourite_item(data: bytes, list_id: str) -> FavouriteItem | None:
-    """Parse a favourite PBListItem."""
-    fields = _parse_fields(data)
-    item_id = _first_string(fields, 1)
-    name = _first_string(fields, 4)
-
-    if not item_id or not name:
+    """Parse a favourite, which AnyList stores as an ordinary PBListItem."""
+    item = _parse_list_item(data, list_id)
+    if item is None:
         return None
 
     return FavouriteItem(
-        id=item_id,
+        id=item.id,
         list_id=list_id,
-        name=name,
-        quantity=_first_string(fields, 18),
-        details=_first_string(fields, 5),
-        category=_first_string(fields, 11),
+        name=item.name,
+        quantity=item.quantity,
+        details=item.details or None,
+        category=item.category,
+        category_assignments=item.category_assignments,
     )
 
 
@@ -1640,14 +1639,6 @@ class AnyListClient:
                 return shopping_list
         raise AnyListNotFoundError(f"AnyList shopping list '{name}' was not found")
 
-    def get_favourites(self) -> list[FavouriteItem]:
-        """Get all favourite items."""
-        return [
-            item
-            for favourites_list in self.get_favourites_lists()
-            for item in favourites_list.items
-        ]
-
     def get_favourites_lists(self) -> list[FavouritesList]:
         """Get favourites from their own conditional, five-minute cache."""
         return _parse_favourites_lists_response(self._read_resource("favourites"))
@@ -1774,10 +1765,18 @@ class AnyListClient:
         store_ids: Sequence[str] = (),
         item_id: str | None = None,
         product_upc: str | None = None,
+        *,
+        category_assignments: Sequence[ItemCategoryAssignment] | None = None,
     ) -> tuple[bytes, ListItem]:
         """Build one add operation and its item without sending a request."""
+        assignments = (
+            list(category_assignments)
+            if category_assignments is not None
+            else ([category_assignment] if category_assignment is not None else [])
+        )
+        primary_assignment = assignments[0] if assignments else None
         category_match_id = (
-            category_assignment.category_match_id if category_assignment else category
+            primary_assignment.category_match_id if primary_assignment is not None else category
         )
         if item_id is None:
             item_id = _generate_id()
@@ -1791,7 +1790,7 @@ class AnyListClient:
             details=details,
             category=category,
             category_match_id=category_match_id,
-            category_assignment=category_assignment,
+            category_assignments=assignments,
             store_ids=store_ids,
             product_upc=product_upc,
         )
@@ -1817,10 +1816,10 @@ class AnyListClient:
             is_checked=False,
             quantity=quantity,
             category=category_match_id,
-            category_assignment=category_assignment,
+            category_assignment=primary_assignment,
             user_id=self._user_id,
             product_upc=product_upc,
-            category_assignments=[category_assignment] if category_assignment else [],
+            category_assignments=assignments,
             store_ids=list(store_ids),
         )
 
@@ -1838,8 +1837,10 @@ class AnyListClient:
         item_id: str | None = None,
         store_names: Sequence[str] | None = None,
         product_upc: str | None = None,
+        *,
+        category_assignments: Sequence[ItemCategoryAssignment] | None = None,
     ) -> ListItem:
-        """Add an item with an optional UPC after checking the store selection."""
+        """Add an item with its categories, stores, and optional UPC."""
         if store_names is not None and (store_names or store_ids):
             fields = _parse_fields(self._read_resource("lists", force_refresh=True))
             _check_list_store_selection(fields, list_id, store_ids, store_names)
@@ -1854,6 +1855,7 @@ class AnyListClient:
             store_ids,
             item_id,
             product_upc,
+            category_assignments=category_assignments,
         )
         self.post("data/shopping-lists/update", _pb_list_operation_list([operation]))
         return item

@@ -232,10 +232,10 @@ def test_minute_polls_fetch_only_lists_and_reuse_favourites(monkeypatch):
     )
     client = real_client()
     before = client.get_lists()
-    favourites = client.get_favourites()
+    favourites = client.get_favourites_lists()
     for _ in range(2):
         assert client.get_lists() == before
-        assert client.get_favourites() == favourites
+        assert client.get_favourites_lists() == favourites
     assert [path for path, _ in server.calls] == [
         "/data/shopping-lists/all",
         "/data/starter-lists/all-v2",
@@ -758,9 +758,9 @@ def test_favourite_batches_merge_and_clear_without_losing_other_cursors(monkeypa
         ],
     )
     client = real_client()
-    assert client.get_favourites()[0].name == "Milk"
+    assert client.get_favourites_lists()[0].items[0].name == "Milk"
     client._sync.resources["favourites"].dirty = True
-    assert client.get_favourites() == []
+    assert client.get_favourites_lists() == []
     for part in (
         "user_lists_timestamps",
         "recent_item_lists_timestamps",
@@ -860,7 +860,7 @@ def test_429_blocks_all_paths_and_persists_before_returning(monkeypatch):
     for action in [
         client.get_lists,
         client.get_recipes,
-        client.get_favourites,
+        client.get_favourites_lists,
         client.get_icalendar_info,
         client._refresh_tokens,
         lambda: client.add_item("groceries", "Bread"),

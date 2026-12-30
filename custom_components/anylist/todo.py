@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from functools import partial
 import hashlib
 import json
 import logging
@@ -20,7 +21,11 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from .category import normalize_item_name, resolve_category_for_item
+from .category import (
+    favourite_category_name,
+    normalize_item_name,
+    resolve_category_for_item,
+)
 from .category_catalog import (
     CategorySelectionError,
     category_sets,
@@ -541,6 +546,30 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key=err.reason
                 ) from err
+
+    async def async_get_favourites(self) -> dict[str, Any]:
+        """Return the favourites AnyList keeps for this shopping list.
+
+        Favourites keep their own five-minute cache, so this refresh reads
+        them again only when that cache is due.
+        """
+        await self._async_refresh_list()
+        shopping_list = self.shopping_list
+        return {
+            "list_id": self._list_id,
+            "favourites": [
+                {
+                    "id": item.id,
+                    "name": item.name,
+                    "quantity": item.quantity,
+                    "notes": item.details,
+                    "category": favourite_category_name(shopping_list, item),
+                }
+                for favourites_list in self.coordinator.data.get("favourites", [])
+                if favourites_list.shopping_list_id == self._list_id
+                for item in favourites_list.items
+            ],
+        }
 
     async def async_create_category(
         self, name: str, category_set_id: str | None = None
@@ -1065,9 +1094,14 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 await self._async_refresh_after_mutation()
                 return {"uid": created.id, "created": True}
 
+            add_item = self._client.add_item_with_details
+            if category_resolution and len(category_resolution.category_assignments) > 1:
+                add_item = partial(
+                    add_item, category_assignments=category_resolution.category_assignments
+                )
             created = await self._async_call_client(
                 "create todo item with details",
-                self._client.add_item_with_details,
+                add_item,
                 self._list_id,
                 item.summary,
                 quantity,

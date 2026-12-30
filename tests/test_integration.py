@@ -25,7 +25,12 @@ from custom_components.anylist import (
     async_setup_entry,
     get_poll_interval,
 )
-from custom_components.anylist.client import AnyListAuthError, AnyListError
+from custom_components.anylist.client import (
+    AnyListAuthError,
+    AnyListError,
+    FavouriteItem,
+    FavouritesList,
+)
 from custom_components.anylist.const import (
     ANYLIST_DEFAULT_POLL_INTERVAL,
     ANYLIST_MAX_POLL_INTERVAL,
@@ -130,7 +135,7 @@ async def test_setup_entry_creates_todo_entity_and_unloads(
     assert entry.runtime_data.client is client
     assert hass.states.get("todo.anylist_groceries") is not None
     assert ("get_lists", ()) in client.calls
-    assert ("get_favourites", ()) in client.calls
+    assert ("get_favourites_lists", ()) in client.calls
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
@@ -317,7 +322,20 @@ async def test_diagnostics_redacts_sensitive_data(hass: HomeAssistant) -> None:
     """Test diagnostics include useful counts and redact sensitive values."""
     entry = _mock_entry()
     entry.add_to_hass(hass)
-    client, _ = _attach_runtime(hass, entry)
+    client = FakeAnyListClient(
+        favourites=[
+            FavouritesList(
+                "fav-1", "Favourites", [FavouriteItem("a", "fav-1", "Milk")], "list-1"
+            ),
+            FavouritesList(
+                "fav-2",
+                "Favourites",
+                [FavouriteItem("b", "fav-2", "Nails"), FavouriteItem("c", "fav-2", "Glue")],
+                "list-2",
+            ),
+        ]
+    )
+    _attach_runtime(hass, entry, client)
 
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
 
@@ -332,7 +350,7 @@ async def test_diagnostics_redacts_sensitive_data(hass: HomeAssistant) -> None:
             "new_item_position": "bottom",
         }
     }
-    assert diagnostics["runtime"]["favourites_count"] == len(client.favourites)
+    assert diagnostics["runtime"]["favourites_count"] == 3
     assert diagnostics["runtime"]["selected_list_count"] == 1
     assert diagnostics["runtime"]["poll_interval"] == ANYLIST_DEFAULT_POLL_INTERVAL
 

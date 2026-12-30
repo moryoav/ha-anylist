@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.16.0 - 2026-12-30
+
+- Read a shopping list's favourites with `anylist.get_favourites`. Each one
+  includes its name, quantity, notes, and category, so a dashboard or
+  automation can offer them as quick adds.
+- Treat `null` optional inputs to `anylist.add_item` as omitted so dashboards
+  can pass favourite details directly.
+- Preserve a favourite's valid saved categories across all category sets when
+  it supplies the categories for a new item. A requested store is assigned
+  in the same add.
+- Read the quantity and exact category that current AnyList apps save on
+  favourites. Exclude removed categories and show uncategorized favourites
+  without a category.
+
+Special thanks to @t0mmm for suggesting the favourites action and for the
+coffee! [Discussion #28](https://github.com/moryoav/ha-anylist/discussions/28)
+
 ## 0.15.1 - 2026-12-03
 
 - Fixed the device registration warning on Home Assistant 2026.12 and later.

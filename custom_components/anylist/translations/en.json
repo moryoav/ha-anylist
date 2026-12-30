@@ -355,7 +355,7 @@
     },
     "add_item": {
       "name": "Add item",
-      "description": "Add an item or reuse a matching checked item. Set its quantity, notes, category, stores, or product UPC.",
+      "description": "Add an item or reuse a matching checked item. Set its quantity, notes, category, stores, or product UPC. Optional fields set to null are treated as omitted.",
       "fields": {
         "name": {
           "name": "Name",
@@ -438,6 +438,10 @@
           "description": "Unique name for the new store in the selected list."
         }
       }
+    },
+    "get_favourites": {
+      "name": "Get favourites",
+      "description": "Return the saved favourites of each targeted AnyList to-do entity, with their quantity, notes, and category. Changes made in AnyList can take up to five minutes to appear."
     },
     "get_categories": {
       "name": "Get categories",

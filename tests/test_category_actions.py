@@ -267,6 +267,8 @@ async def test_discovery_keeps_multiple_target_responses_separate(
         {"category": " Workshop   SUPPLIES "},
         {"category": "workshop-supplies"},
         {"category_id": "tools-a"},
+        {"category": None, "category_id": "tools-a"},
+        {"category": "Workshop Supplies", "category_id": None},
         {"category": "Workshop Supplies", "category_set_id": "set-a"},
     ],
 )

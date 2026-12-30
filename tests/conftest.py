@@ -106,9 +106,9 @@ class FakeAnyListClient:
         self.calls.append(("get_lists", ()))
         return self.lists
 
-    def get_favourites(self) -> list[Any]:
-        """Return fake favourites."""
-        self.calls.append(("get_favourites", ()))
+    def get_favourites_lists(self) -> list[Any]:
+        """Return fake favourites lists, each linked to one shopping list."""
+        self.calls.append(("get_favourites_lists", ()))
         return self.favourites
 
     def get_icalendar_info(self) -> Any:

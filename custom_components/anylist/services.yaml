@@ -1,6 +1,9 @@
 add_item:
   name: Add item
-  description: Add an item or reuse a matching checked item. Set its quantity, notes, category, stores, or product UPC.
+  description: >-
+    Add an item or reuse a matching checked item. Set its quantity, notes,
+    category, stores, or product UPC. Optional fields set to null are treated
+    as omitted.
   target:
     entity:
       integration: anylist
@@ -176,6 +179,14 @@ get_categories:
       default: false
       selector:
         boolean:
+
+get_favourites:
+  name: Get favourites
+  description: Return the saved favourites of each targeted AnyList to-do entity, with their quantity, notes, and category. Changes made in AnyList can take up to five minutes to appear.
+  target:
+    entity:
+      integration: anylist
+      domain: todo
 
 refresh:
   name: Refresh

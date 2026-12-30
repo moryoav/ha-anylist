@@ -134,6 +134,7 @@ Shopping list and recipe actions are available for automations, scripts, and Nod
 - `anylist.create_store`
 - `anylist.get_categories`
 - `anylist.create_category`
+- `anylist.get_favourites`
 - `anylist.refresh`
 - `anylist.get_recipes`
 - `anylist.search_recipes`
@@ -428,6 +429,59 @@ set's category order and in `available_categories` after the immediate refresh.
 Blank names and duplicate names within the selected set are rejected, ignoring
 case and extra whitespace. The same name is allowed in different sets. Creating
 a category leaves existing items and the set's default category unchanged.
+
+### Read Favourites
+
+`anylist.get_favourites` returns the favourites saved for a shopping list, for
+example to build quick add buttons on a dashboard:
+
+```yaml
+action: anylist.get_favourites
+target:
+  entity_id: todo.anylist_groceries
+response_variable: saved
+```
+
+`saved['todo.anylist_groceries']` contains the `list_id` and a `favourites`
+list. Each favourite has an `id`, `name`, `quantity`, `notes`, and `category`.
+Values that are not set in AnyList are `null`. `category` is also `null` when
+the list no longer has that category.
+
+Dashboard cards cannot read an action response directly. A
+[trigger-based template sensor](https://www.home-assistant.io/integrations/template/)
+can keep the favourites in an attribute:
+
+```yaml
+template:
+  - triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: /5
+    actions:
+      - action: anylist.get_favourites
+        target:
+          entity_id: todo.anylist_groceries
+        response_variable: saved
+    sensor:
+      - name: Grocery favourites
+        state: "{{ saved['todo.anylist_groceries'].favourites | count }}"
+        attributes:
+          favourites: "{{ saved['todo.anylist_groceries'].favourites }}"
+```
+
+To add a favourite to the list, pass its name, quantity, and notes to
+`anylist.add_item`. The action treats `null` in optional fields as omitted,
+so an unset quantity or note on the favourite preserves that field if a
+checked item is reopened. An empty string clears the field.
+
+A favourite's saved categories are a fallback for new items across the list's
+category sets. Learned rules and existing list items take precedence. A
+reopened item keeps its category by default. Pass `category_id` from
+`anylist.get_categories` to choose a specific category.
+
+Changes to favourites in AnyList can take up to five minutes to appear. Call
+`anylist.refresh` first when you need them sooner.
 
 ## Data Updates
 
