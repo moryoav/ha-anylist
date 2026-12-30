@@ -224,6 +224,33 @@ async def test_get_favourites_keeps_multiple_targets_separate(
     assert [item["name"] for item in response[HARDWARE]["favourites"]] == ["Nails"]
 
 
+async def test_quick_add_favourite_with_null_quantity_and_notes(
+    hass: HomeAssistant, favourites_client: FavouritesClient
+) -> None:
+    """Create an item from a favourite whose optional details are unset."""
+    favourites = (await _get_favourites(hass, GROCERIES))[GROCERIES]["favourites"]
+    bread = next(item for item in favourites if item["name"] == "Bread")
+    assert bread["quantity"] is None
+    assert bread["notes"] is None
+
+    response = await hass.services.async_call(
+        DOMAIN,
+        "add_item",
+        {
+            "entity_id": GROCERIES,
+            "name": bread["name"],
+            "quantity": bread["quantity"],
+            "notes": bread["notes"],
+        },
+        blocking=True,
+        return_response=True,
+    )
+
+    [item] = favourites_client.lists[0].items
+    assert response == {GROCERIES: {"uid": item.id, "created": True}}
+    assert (item.name, item.quantity, item.details) == ("Bread", None, None)
+
+
 async def test_get_favourites_reads_changes_and_empty_lists(
     hass: HomeAssistant, favourites_client: FavouritesClient
 ) -> None:

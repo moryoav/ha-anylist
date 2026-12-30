@@ -355,7 +355,7 @@
     },
     "add_item": {
       "name": "Add item",
-      "description": "Add an item or reuse a matching checked item. Set its quantity, notes, category, stores, or product UPC.",
+      "description": "Add an item or reuse a matching checked item. Set its quantity, notes, category, stores, or product UPC. Optional fields set to null are treated as omitted.",
       "fields": {
         "name": {
           "name": "Name",

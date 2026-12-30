@@ -386,7 +386,7 @@ async def test_reuse_with_upc_resumes_a_partial_write_and_app_reopen(
     )
 
 
-@pytest.mark.parametrize("invalid", [1234, None, "0123\n", "12-34", "١٢٣٤"])
+@pytest.mark.parametrize("invalid", [1234, "0123\n", "12-34", "١٢٣٤"])
 @pytest.mark.parametrize(
     ("action", "target"), [("add_item", {"name": "Milk"}), ("update_item", {"item": "item-1"})],
 )
@@ -532,6 +532,32 @@ async def test_add_item_response_identifies_a_reopened_line(
     assert response == {ENTITY: {"uid": "item-1", "created": False}}
     assert len(action_client.lists[0].items) == 2
     assert not action_client.lists[0].items[1].is_checked
+
+
+@pytest.mark.parametrize("clear_fields", [False, True], ids=["nulls-omit", "empty-clears"])
+async def test_add_item_optional_fields_on_reopen(
+    hass: HomeAssistant, action_client: ItemActionsClient, clear_fields: bool
+) -> None:
+    """Preserve fields supplied as null and apply explicit empty values."""
+    [item] = action_client.lists[0].items
+    expected = {**deepcopy(vars(item)), "is_checked": False}
+    fields: dict[str, Any] = {
+        "quantity": None,
+        "notes": None,
+        "stores": None,
+        "product_upc": None,
+        "category": None,
+        "category_id": None,
+        "category_set_id": None,
+    }
+    if clear_fields:
+        fields.update(quantity="", notes="", stores=[], product_upc="")
+        expected.update(quantity="", details="", store_ids=[], product_upc=None)
+
+    await _call(hass, "add_item", name=item.name, **fields)
+
+    [reopened] = action_client.lists[0].items
+    assert vars(reopened) == expected
 
 
 @pytest.mark.parametrize("stores", [{}, {"stores": "Costco"}])
@@ -1869,10 +1895,14 @@ async def test_duplicate_names_require_uid(
         ("update_item", {"item": "missing", "notes": "Fresh"}),
         ("update_item", {"item": "item-1"}),
         ("add_item", {"name": "  "}),
-        ("add_item", {"name": "Bread", "notes": None}),
-        ("add_item", {"name": "Bread", "stores": None}),
+        ("add_item", {"name": None}),
+        ("add_item", {"name": "Bread", "unknown": None}),
+        ("add_item", {"name": "Bread", "category": "Bakery", "category_id": "bakery"}),
         ("add_item", {"name": "Bread", "stores": {"name": "Costco"}}),
+        ("update_item", {"item": "item-1", "notes": None}),
+        ("update_item", {"item": "item-1", "stores": None}),
         ("update_item", {"item": "item-1", "stores": [None]}),
+        ("update_item", {"item": "item-1", "product_upc": None}),
         ("update_item", {"item": "item-1", "description": "Bakery"}),
     ],
 )

@@ -470,12 +470,15 @@ template:
           favourites: "{{ saved['todo.anylist_groceries'].favourites }}"
 ```
 
-To add a favourite to the list, pass its name to `anylist.add_item`, along with
-its quantity and notes if you want to keep them. A favourite's saved
-categories are a fallback for new items across the list's category sets.
-Learned rules and existing list items take precedence. A reopened item keeps
-its category by default. Pass `category_id` from `anylist.get_categories`
-to choose a specific category.
+To add a favourite to the list, pass its name, quantity, and notes to
+`anylist.add_item`. The action treats `null` in optional fields as omitted,
+so an unset quantity or note on the favourite preserves that field if a
+checked item is reopened. An empty string clears the field.
+
+A favourite's saved categories are a fallback for new items across the list's
+category sets. Learned rules and existing list items take precedence. A
+reopened item keeps its category by default. Pass `category_id` from
+`anylist.get_categories` to choose a specific category.
 
 Changes to favourites in AnyList can take up to five minutes to appear. Call
 `anylist.refresh` first when you need them sooner.

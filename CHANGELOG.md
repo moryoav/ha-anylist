@@ -5,6 +5,8 @@
 - Read a shopping list's favourites with `anylist.get_favourites`. Each one
   includes its name, quantity, notes, and category, so a dashboard or
   automation can offer them as quick adds.
+- Treat `null` optional inputs to `anylist.add_item` as omitted so dashboards
+  can pass favourite details directly.
 - Preserve a favourite's valid saved categories across all category sets when
   it supplies the categories for a new item. A requested store is assigned
   in the same add.

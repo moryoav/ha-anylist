@@ -1140,23 +1140,37 @@ async def _async_add_item(entity: AnyListTodoEntity, call: ServiceCall) -> Servi
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Set up the AnyList integration."""
     _async_register_services(hass)
-    store_names_schema = vol.All(vol.Any([cv.string], cv.string), cv.ensure_list)
-    product_upc_schema = vol.All(str, vol.Match(r"[0-9]*\Z"))
+    optional_item_fields = {
+        vol.Optional(ATTR_QUANTITY): cv.string,
+        vol.Optional(ATTR_NOTES): cv.string,
+        vol.Optional(ATTR_STORES): vol.All(vol.Any([cv.string], cv.string), cv.ensure_list),
+        vol.Optional(ATTR_PRODUCT_UPC): vol.All(str, vol.Match(r"[0-9]*\Z")),
+        vol.Exclusive(ATTR_CATEGORY, "category_selector"): cv.string,
+        vol.Exclusive(ATTR_CATEGORY_ID, "category_selector"): cv.string,
+        vol.Optional(ATTR_CATEGORY_SET_ID): cv.string,
+    }
+    optional_item_field_names = {marker.schema for marker in optional_item_fields}
+
+    def omit_null_item_fields(data: dict[str, Any]) -> dict[str, Any]:
+        """Drop optional nulls before field and category selector validation."""
+        return {
+            field: value
+            for field, value in data.items()
+            if value is not None or field not in optional_item_field_names
+        }
+
     async_register_platform_entity_service(
         hass,
         DOMAIN,
         SERVICE_ADD_ITEM,
         entity_domain=Platform.TODO,
-        schema={
-            vol.Required(ATTR_NAME): cv.string,
-            vol.Optional(ATTR_QUANTITY): cv.string,
-            vol.Optional(ATTR_NOTES): cv.string,
-            vol.Optional(ATTR_STORES): store_names_schema,
-            vol.Optional(ATTR_PRODUCT_UPC): product_upc_schema,
-            vol.Exclusive(ATTR_CATEGORY, "category_selector"): cv.string,
-            vol.Exclusive(ATTR_CATEGORY_ID, "category_selector"): cv.string,
-            vol.Optional(ATTR_CATEGORY_SET_ID): cv.string,
-        },
+        schema=vol.All(
+            dict,
+            omit_null_item_fields,
+            cv.make_entity_service_schema(
+                {vol.Required(ATTR_NAME): cv.string, **optional_item_fields}
+            ),
+        ),
         func=_async_add_item,
         supports_response=SupportsResponse.OPTIONAL,
     )
@@ -1165,16 +1179,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
         DOMAIN,
         SERVICE_UPDATE_ITEM,
         entity_domain=Platform.TODO,
-        schema={
-            vol.Required(ATTR_ITEM): cv.string,
-            vol.Optional(ATTR_QUANTITY): cv.string,
-            vol.Optional(ATTR_NOTES): cv.string,
-            vol.Optional(ATTR_STORES): store_names_schema,
-            vol.Optional(ATTR_PRODUCT_UPC): product_upc_schema,
-            vol.Exclusive(ATTR_CATEGORY, "category_selector"): cv.string,
-            vol.Exclusive(ATTR_CATEGORY_ID, "category_selector"): cv.string,
-            vol.Optional(ATTR_CATEGORY_SET_ID): cv.string,
-        },
+        schema={vol.Required(ATTR_ITEM): cv.string, **optional_item_fields},
         func="async_update_item",
     )
     async_register_platform_entity_service(
