@@ -471,8 +471,10 @@ template:
 ```
 
 To add a favourite to the list, pass its name to `anylist.add_item`, along with
-its quantity and notes if you want to keep them. You can leave out the category,
-because the integration already uses the one saved on the favourite.
+its quantity and notes if you want to keep them. The favourite's category is
+a fallback for new items. Learned rules and existing list items take
+precedence. A reopened item keeps its category by default. Pass `category_id`
+from `anylist.get_categories` to choose a specific category.
 
 Changes to favourites in AnyList can take up to five minutes to appear. Call
 `anylist.refresh` first when you need them sooner.
