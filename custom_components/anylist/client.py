@@ -220,6 +220,7 @@ class FavouriteItem:
     quantity: str | None = None
     details: str | None = None
     category: str | None = None
+    category_assignments: list[ItemCategoryAssignment] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -921,6 +922,7 @@ def _parse_favourite_item(data: bytes, list_id: str) -> FavouriteItem | None:
         quantity=item.quantity,
         details=item.details or None,
         category=item.category,
+        category_assignments=item.category_assignments,
     )
 
 

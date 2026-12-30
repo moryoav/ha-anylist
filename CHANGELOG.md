@@ -8,7 +8,9 @@
 - Fixed automatic categorization from favourites. An item that AnyList knows
   only as a favourite of the list now gets that favourite's category when Home
   Assistant adds it.
-- Read the quantity and category that current AnyList apps save on favourites.
+- Read the quantity and exact category that current AnyList apps save on
+  favourites, and preserve the saved category when a favourite supplies it
+  for a new item.
 
 ## 0.15.1 - 2026-12-03
 

@@ -20,7 +20,11 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from .category import normalize_item_name, resolve_category_for_item
+from .category import (
+    favourite_category_assignment,
+    normalize_item_name,
+    resolve_category_for_item,
+)
 from .category_catalog import (
     CategorySelectionError,
     category_sets,
@@ -34,6 +38,7 @@ from .client import (
     AnyListStoreExistsError,
     AnyListStoreSelectionChangedError,
     AnyListTimeoutError,
+    FavouriteItem,
     ListCategory,
     ListItem,
     ListStoreFilter,
@@ -558,13 +563,24 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     "name": item.name,
                     "quantity": item.quantity,
                     "notes": item.details,
-                    "category": self._native_category_name(shopping_list, item),
+                    "category": self._favourite_category_name(shopping_list, item),
                 }
                 for favourites_list in self.coordinator.data.get("favourites", [])
                 if favourites_list.shopping_list_id == self._list_id
                 for item in favourites_list.items
             ],
         }
+
+    def _favourite_category_name(
+        self, shopping_list: ShoppingList | None, item: FavouriteItem
+    ) -> str | None:
+        """Display the exact saved category when the favourite has assignments."""
+        if shopping_list is None:
+            return None
+        if not item.category_assignments:
+            return self._native_category_name(shopping_list, item)
+        assignment = favourite_category_assignment(shopping_list, item)
+        return assignment.category_name if assignment is not None else None
 
     async def async_create_category(
         self, name: str, category_set_id: str | None = None

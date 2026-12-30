@@ -44,6 +44,22 @@ def _response(*lists: tuple[str, str, list[bytes]]) -> bytes:
     )
 
 
+def _exact_category_response() -> bytes:
+    """Build a favourite with an exact category and a conflicting match ID."""
+    item = _favourite(
+        "milk",
+        "Milk",
+        wire._field_string(13, "other"),
+        wire._field_message(
+            20,
+            wire._field_string(1, "assignment")
+            + wire._field_string(2, "set-2")
+            + wire._field_string(3, "cold"),
+        ),
+    )
+    return _response(("fav-groceries", "list-1", [item]))
+
+
 class FavouritesClient(FakeAnyListClient):
     """Fake client whose favourites come from the real response parser."""
 
@@ -85,6 +101,9 @@ async def favourites_client(hass: HomeAssistant) -> FavouritesClient:
                 categories=[
                     wire.ListCategory("cold", "list-1", "set-1", "Dairy", "dairy"),
                     wire.ListCategory("other", "list-1", "set-1", "Other", "other"),
+                    wire.ListCategory(
+                        "cold", "list-1", "set-2", "Cold storage", "cold-storage"
+                    ),
                 ],
             ),
             fake_list("list-2", "Hardware", items=[]),
@@ -236,3 +255,50 @@ async def test_adding_an_item_uses_the_category_of_its_favourite(
 
     adds = [call for call in favourites_client.calls if call[0].startswith("add_item")]
     assert adds == [expected]
+
+
+async def test_get_favourites_prefers_the_exact_saved_category(
+    hass: HomeAssistant, favourites_client: FavouritesClient
+) -> None:
+    """Read the category from its saved set even when IDs or aliases overlap."""
+    favourites_client.response = _exact_category_response()
+
+    response = await _get_favourites(hass, GROCERIES)
+
+    [item] = response[GROCERIES]["favourites"]
+    assert item["category"] == "Cold storage"
+
+
+async def test_adding_a_favourite_sends_its_exact_category_assignment(
+    hass: HomeAssistant, favourites_client: FavouritesClient
+) -> None:
+    """Write the saved set and category IDs to the outgoing list-item payload."""
+    favourites_client.response = _exact_category_response()
+    await _get_favourites(hass, GROCERIES)
+
+    await hass.services.async_call(
+        DOMAIN, "add_item", {"entity_id": GROCERIES, "name": "milk"}, blocking=True
+    )
+
+    [add_args] = [
+        args for method, args in favourites_client.calls if method == "add_item_with_details"
+    ]
+    client = wire.AnyListClient(
+        access_token="token",
+        refresh_token="refresh",
+        user_id="user-1",
+        is_premium_user=True,
+        client_identifier="test-client",
+    )
+    with patch.object(client, "post") as post:
+        client.add_item_with_details(*add_args)
+
+    path, payload = post.call_args.args
+    assert path == "data/shopping-lists/update"
+    operation = wire._parse_fields(wire._first_value(wire._parse_fields(payload), 1))
+    item = wire._parse_fields(wire._first_value(operation, 6))
+    [raw_assignment] = wire._all_values(item, 20)
+    assignment = wire._parse_fields(raw_assignment)
+    assert wire._first_string(assignment, 2) == "set-2"
+    assert wire._first_string(assignment, 3) == "cold"
+    assert wire._first_string(item, 13) == "cold-storage"
