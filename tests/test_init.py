@@ -182,7 +182,17 @@ def test_category_resolver_falls_back_to_linked_favourites():
         )
     ]
 
-    resolution = category.resolve_category_for_item("milk", "list1", [], favourites)
+    shopping_lists = [
+        SimpleNamespace(
+            id="list1",
+            categories=[
+                SimpleNamespace(
+                    id="dairy", list_id="list1", category_group_id="default", name="Dairy"
+                )
+            ],
+        )
+    ]
+    resolution = category.resolve_category_for_item("milk", "list1", shopping_lists, favourites)
 
     assert resolution.category == "Dairy"
 

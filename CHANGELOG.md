@@ -5,12 +5,12 @@
 - Read a shopping list's favourites with `anylist.get_favourites`. Each one
   includes its name, quantity, notes, and category, so a dashboard or
   automation can offer them as quick adds.
-- Fixed automatic categorization from favourites. An item that AnyList knows
-  only as a favourite of the list now gets that favourite's category when Home
-  Assistant adds it.
+- Preserve a favourite's valid saved categories across all category sets when
+  it supplies the categories for a new item. A requested store is assigned
+  in the same add.
 - Read the quantity and exact category that current AnyList apps save on
-  favourites, and preserve the saved category when a favourite supplies it
-  for a new item.
+  favourites. Exclude removed categories and show uncategorized favourites
+  without a category.
 
 ## 0.15.1 - 2026-12-03
 

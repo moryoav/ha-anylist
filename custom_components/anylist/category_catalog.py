@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .category import normalize_item_name
+from .category import legacy_category_matches, normalize_item_name
 
 
 class CategorySelectionError(ValueError):
@@ -172,18 +172,9 @@ def _item_category_in_set(
         if match is not None:
             return match
     else:
-        legacy = str(getattr(item, "category", None) or "").strip()
-        if legacy and legacy != "other":
-            for attribute in ("id", "match_id", "name"):
-                matches = [
-                    value
-                    for value in categories
-                    if getattr(value, attribute, None) == legacy
-                ]
-                if matches:
-                    if len(matches) == 1:
-                        return matches[0]
-                    break
+        matches = legacy_category_matches(getattr(item, "category", None), categories)
+        if len(matches) == 1:
+            return matches[0]
     if use_default:
         return next(
             (value for value in categories if value.id == default_category_id), None

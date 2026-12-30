@@ -44,18 +44,24 @@ def _response(*lists: tuple[str, str, list[bytes]]) -> bytes:
     )
 
 
-def _exact_category_response() -> bytes:
+def _assignment(set_id: str, category_id: str) -> bytes:
+    """Build the saved assignment for one category set."""
+    return wire._field_message(
+        20,
+        wire._field_string(1, f"assignment-{set_id}")
+        + wire._field_string(2, set_id)
+        + wire._field_string(3, category_id),
+    )
+
+
+def _exact_category_response(*additional_fields: bytes) -> bytes:
     """Build a favourite with an exact category and a conflicting match ID."""
     item = _favourite(
         "milk",
         "Milk",
         wire._field_string(13, "other"),
-        wire._field_message(
-            20,
-            wire._field_string(1, "assignment")
-            + wire._field_string(2, "set-2")
-            + wire._field_string(3, "cold"),
-        ),
+        _assignment("set-2", "cold"),
+        *additional_fields,
     )
     return _response(("fav-groceries", "list-1", [item]))
 
@@ -98,12 +104,15 @@ async def favourites_client(hass: HomeAssistant) -> FavouritesClient:
         lists=[
             fake_list(
                 items=[],
+                stores={"warehouse-id": "Warehouse"},
                 categories=[
                     wire.ListCategory("cold", "list-1", "set-1", "Dairy", "dairy"),
                     wire.ListCategory("other", "list-1", "set-1", "Other", "other"),
                     wire.ListCategory(
                         "cold", "list-1", "set-2", "Cold storage", "cold-storage"
                     ),
+                    wire.ListCategory("pantry", "list-1", "set-2", "Pantry", "pantry"),
+                    wire.ListCategory("dairy-2", "list-1", "set-2", "Dairy aisle", "dairy"),
                 ],
             ),
             fake_list("list-2", "Hardware", items=[]),
@@ -302,3 +311,134 @@ async def test_adding_a_favourite_sends_its_exact_category_assignment(
     assert wire._first_string(assignment, 2) == "set-2"
     assert wire._first_string(assignment, 3) == "cold"
     assert wire._first_string(item, 13) == "cold-storage"
+
+
+async def test_adding_a_favourite_sends_the_store_and_both_category_assignments(
+    hass: HomeAssistant, favourites_client: FavouritesClient
+) -> None:
+    """Send the store ID and both saved category pairs in one add operation."""
+    favourites_client.response = _exact_category_response(_assignment("set-1", "cold"))
+    await _get_favourites(hass, GROCERIES)
+    client = wire.AnyListClient(
+        access_token="token",
+        refresh_token="refresh",
+        user_id="user-1",
+        is_premium_user=True,
+        client_identifier="test-client",
+    )
+    metadata = wire._field_message(
+        6,
+        wire._field_string(1, "list-1")
+        + wire._field_message(
+            9, wire._field_string(1, "warehouse-id") + wire._field_string(4, "Warehouse")
+        ),
+    )
+
+    def add_to_test_list(*args, **kwargs):
+        """Use the real writer and make the created item available for readback."""
+        item = client.add_item_with_details(*args, **kwargs)
+        favourites_client.lists[0].items.append(item)
+        return item
+
+    with (
+        patch.object(client, "_read_resource", return_value=metadata) as read,
+        patch.object(client, "post") as post,
+        patch.object(favourites_client, "add_item_with_details", side_effect=add_to_test_list),
+    ):
+        response = await hass.services.async_call(
+            DOMAIN,
+            "add_item",
+            {"entity_id": GROCERIES, "name": "milk", "stores": ["Warehouse"]},
+            blocking=True,
+            return_response=True,
+        )
+
+    read.assert_called_once_with("lists", force_refresh=True)
+    post.assert_called_once()
+    path, payload = post.call_args.args
+    assert path == "data/shopping-lists/update"
+    [raw_operation] = wire._all_values(wire._parse_fields(payload), 1)
+    operation = wire._parse_fields(raw_operation)
+    item = wire._parse_list_item(wire._first_value(operation, 6))
+    assert item is not None
+    assert response == {GROCERIES: {"uid": item.id, "created": True}}
+    assert item.store_ids == ["warehouse-id"]
+    assert [
+        (assignment.category_group_id, assignment.category_id)
+        for assignment in item.category_assignments
+    ] == [("set-2", "cold"), ("set-1", "cold")]
+
+
+@pytest.mark.parametrize("legacy_category", ["removed-category", "other"])
+async def test_favourite_with_an_unavailable_legacy_category_adds_uncategorized(
+    hass: HomeAssistant, favourites_client: FavouritesClient, legacy_category: str
+) -> None:
+    """Omit removed categories and AnyList's marker for uncategorized items."""
+    favourite = _favourite("milk", "Milk", wire._field_string(13, legacy_category))
+    favourites_client.response = _response(("fav-groceries", "list-1", [favourite]))
+    response = await _get_favourites(hass, GROCERIES)
+
+    await hass.services.async_call(
+        DOMAIN, "add_item", {"entity_id": GROCERIES, "name": "milk"}, blocking=True
+    )
+
+    [item] = response[GROCERIES]["favourites"]
+    assert item["category"] is None
+    adds = [call for call in favourites_client.calls if call[0].startswith("add_item")]
+    assert adds == [("add_item", ("list-1", "milk"))]
+
+
+async def test_get_favourites_displays_an_exact_assignment_to_other(
+    hass: HomeAssistant, favourites_client: FavouritesClient
+) -> None:
+    """Keep an explicit selection of Other visible in the favourites action."""
+    favourite = _favourite(
+        "milk", "Milk", wire._field_string(13, "other"), _assignment("set-1", "other")
+    )
+    favourites_client.response = _response(("fav-groceries", "list-1", [favourite]))
+    response = await _get_favourites(hass, GROCERIES)
+
+    [item] = response[GROCERIES]["favourites"]
+    assert item["category"] == "Other"
+
+
+@pytest.mark.parametrize(
+    ("legacy_category", "additional_fields", "expected_set", "expected_match"),
+    [
+        ("cold-storage", (), "set-2", "cold-storage"),
+        ("pantry", (_assignment("set-1", "cold"),), "set-1", "dairy"),
+    ],
+    ids=["equivalent-category", "conflict-in-one-set"],
+)
+async def test_adding_duplicate_favourites_resolves_categories_by_set(
+    hass: HomeAssistant,
+    favourites_client: FavouritesClient,
+    legacy_category: str,
+    additional_fields: tuple[bytes, ...],
+    expected_set: str,
+    expected_match: str,
+) -> None:
+    """Keep equivalent assignments and limit ambiguity to the affected set."""
+    favourites_client.response = _response(
+        (
+            "fav-groceries",
+            "list-1",
+            [
+                _favourite("old-milk", "milk", wire._field_string(13, legacy_category)),
+                _favourite("milk", "Milk", _assignment("set-2", "cold"), *additional_fields),
+            ],
+        )
+    )
+    await _get_favourites(hass, GROCERIES)
+
+    await hass.services.async_call(
+        DOMAIN, "add_item", {"entity_id": GROCERIES, "name": "milk"}, blocking=True
+    )
+
+    [(method, args)] = [
+        call for call in favourites_client.calls if call[0].startswith("add_item")
+    ]
+    assert method == "add_item_with_details"
+    assert args[4] == expected_match
+    assert args[5].category_group_id == expected_set
+    assert args[5].category_id == "cold"
