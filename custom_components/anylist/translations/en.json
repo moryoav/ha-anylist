@@ -439,6 +439,10 @@
         }
       }
     },
+    "get_favourites": {
+      "name": "Get favourites",
+      "description": "Return the saved favourites of each targeted AnyList to-do entity, with their quantity, notes, and category. Changes made in AnyList can take up to five minutes to appear."
+    },
     "get_categories": {
       "name": "Get categories",
       "description": "Return category names, IDs, and category sets for each targeted AnyList to-do entity, including empty categories. Refresh before reading and optionally include item counts per category.",

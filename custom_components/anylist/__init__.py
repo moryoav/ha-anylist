@@ -91,6 +91,7 @@ from .const import (
     SERVICE_DELETE_RECIPE,
     SERVICE_GET_CATEGORIES,
     SERVICE_GET_COLLECTIONS,
+    SERVICE_GET_FAVOURITES,
     SERVICE_GET_RECIPE,
     SERVICE_GET_RECIPES,
     SERVICE_REFRESH,
@@ -636,7 +637,7 @@ async def _async_fetch_data_stages(
         _LOGGER.debug("Fetching AnyList favourites")
         favourites = await async_call_with_timeout(
             hass,
-            client.get_favourites,
+            client.get_favourites_lists,
             timeout=ANYLIST_REQUEST_TIMEOUT,
         )
     except AnyListTimeoutError as err:
@@ -651,7 +652,7 @@ async def _async_fetch_data_stages(
             raise ConfigEntryAuthFailed("AnyList authentication failed") from err
         raise UpdateFailed(f"Error fetching AnyList favourites: {err}") from err
 
-    _LOGGER.debug("Fetched %s AnyList favourite(s)", len(favourites))
+    _LOGGER.debug("Fetched %s AnyList favourites list(s)", len(favourites))
     _LOGGER.debug("AnyList data fetch complete")
     return {
         "lists": lists,
@@ -1186,6 +1187,15 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             vol.Optional(ATTR_INCLUDE_COUNTS, default=False): cv.boolean,
         },
         func="async_get_categories",
+        supports_response=SupportsResponse.ONLY,
+    )
+    async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        SERVICE_GET_FAVOURITES,
+        entity_domain=Platform.TODO,
+        schema=None,
+        func="async_get_favourites",
         supports_response=SupportsResponse.ONLY,
     )
     async_register_platform_entity_service(

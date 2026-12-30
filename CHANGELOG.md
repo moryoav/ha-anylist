@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.16.0 - 2026-12-30
+
+- Read a shopping list's favourites with `anylist.get_favourites`. Each one
+  includes its name, quantity, notes, and category, so a dashboard or
+  automation can offer them as quick adds.
+- Fixed automatic categorization from favourites. An item that AnyList knows
+  only as a favourite of the list now gets that favourite's category when Home
+  Assistant adds it.
+- Read the quantity and category that current AnyList apps save on favourites.
+
 ## 0.15.1 - 2026-12-03
 
 - Fixed the device registration warning on Home Assistant 2026.12 and later.

@@ -909,21 +909,18 @@ def _parse_shopping_lists_response(data: bytes) -> list[ShoppingList]:
 
 
 def _parse_favourite_item(data: bytes, list_id: str) -> FavouriteItem | None:
-    """Parse a favourite PBListItem."""
-    fields = _parse_fields(data)
-    item_id = _first_string(fields, 1)
-    name = _first_string(fields, 4)
-
-    if not item_id or not name:
+    """Parse a favourite, which AnyList stores as an ordinary PBListItem."""
+    item = _parse_list_item(data, list_id)
+    if item is None:
         return None
 
     return FavouriteItem(
-        id=item_id,
+        id=item.id,
         list_id=list_id,
-        name=name,
-        quantity=_first_string(fields, 18),
-        details=_first_string(fields, 5),
-        category=_first_string(fields, 11),
+        name=item.name,
+        quantity=item.quantity,
+        details=item.details or None,
+        category=item.category,
     )
 
 
@@ -1639,14 +1636,6 @@ class AnyListClient:
             if shopping_list.name == name:
                 return shopping_list
         raise AnyListNotFoundError(f"AnyList shopping list '{name}' was not found")
-
-    def get_favourites(self) -> list[FavouriteItem]:
-        """Get all favourite items."""
-        return [
-            item
-            for favourites_list in self.get_favourites_lists()
-            for item in favourites_list.items
-        ]
 
     def get_favourites_lists(self) -> list[FavouritesList]:
         """Get favourites from their own conditional, five-minute cache."""

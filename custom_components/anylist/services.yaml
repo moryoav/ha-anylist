@@ -177,6 +177,14 @@ get_categories:
       selector:
         boolean:
 
+get_favourites:
+  name: Get favourites
+  description: Return the saved favourites of each targeted AnyList to-do entity, with their quantity, notes, and category. Changes made in AnyList can take up to five minutes to appear.
+  target:
+    entity:
+      integration: anylist
+      domain: todo
+
 refresh:
   name: Refresh
   description: Refresh lists and favourites for a loaded AnyList account.

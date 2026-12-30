@@ -30,6 +30,9 @@
     "get_categories": {
       "service": "mdi:shape"
     },
+    "get_favourites": {
+      "service": "mdi:star"
+    },
     "create_category": {
       "service": "mdi:shape-plus"
     },

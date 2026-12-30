@@ -542,6 +542,30 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     translation_domain=DOMAIN, translation_key=err.reason
                 ) from err
 
+    async def async_get_favourites(self) -> dict[str, Any]:
+        """Return the favourites AnyList keeps for this shopping list.
+
+        Favourites keep their own five-minute cache, so this refresh reads
+        them again only when that cache is due.
+        """
+        await self._async_refresh_list()
+        shopping_list = self.shopping_list
+        return {
+            "list_id": self._list_id,
+            "favourites": [
+                {
+                    "id": item.id,
+                    "name": item.name,
+                    "quantity": item.quantity,
+                    "notes": item.details,
+                    "category": self._native_category_name(shopping_list, item),
+                }
+                for favourites_list in self.coordinator.data.get("favourites", [])
+                if favourites_list.shopping_list_id == self._list_id
+                for item in favourites_list.items
+            ],
+        }
+
     async def async_create_category(
         self, name: str, category_set_id: str | None = None
     ) -> dict[str, Any]:
