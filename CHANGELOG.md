@@ -14,6 +14,9 @@
   favourites. Exclude removed categories and show uncategorized favourites
   without a category.
 
+Special thanks to @t0mmm for suggesting the favourites action and for the
+coffee! [Discussion #28](https://github.com/moryoav/ha-anylist/discussions/28)
+
 ## 0.15.1 - 2026-12-03
 
 - Fixed the device registration warning on Home Assistant 2026.12 and later.
