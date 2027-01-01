@@ -29,6 +29,7 @@ from .category import (
 from .category_catalog import (
     CategorySelectionError,
     category_sets,
+    item_category_in_set,
     list_categories,
     select_category,
     serialize_categories,
@@ -50,7 +51,7 @@ from .client import (
     inserts_new_items_at_top,
     new_store_ids,
 )
-from .const import ANYLIST_REQUEST_TIMEOUT, DOMAIN
+from .const import ANYLIST_REQUEST_TIMEOUT, CONF_DASHBOARD_CATEGORY_SETS, DOMAIN
 from .entity import AnyListListEntity, find_shopping_list, selected_list_ids
 from .sync_storage import PendingCreation
 
@@ -193,8 +194,33 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
         stores = getattr(shopping_list, "stores", {})
 
         if shopping_list is not None:
-            groups: dict[str, list[dict[str, Any]]] = {}
-            group_order = self._category_order(shopping_list)
+            groups: dict[str | None, list[dict[str, Any]]] = {}
+            category_set_id = self._config_entry.options.get(
+                CONF_DASHBOARD_CATEGORY_SETS, {}
+            ).get(self._list_id)
+            selected_set = None
+            if category_set_id is not None:
+                selected_set = next(
+                    (
+                        category_set
+                        for category_set in category_sets(shopping_list)
+                        if category_set["id"] == category_set_id
+                    ),
+                    None,
+                )
+            categories = (
+                list_categories(shopping_list, selected_set["id"])
+                if selected_set is not None
+                else getattr(shopping_list, "categories", [])
+            )
+            group_names: dict[str | None, str] = {}
+            for category in categories:
+                if name := str(getattr(category, "name", "") or "").strip():
+                    group_key = category.id if selected_set is not None else name
+                    group_names[group_key] = name
+            if selected_set is None:
+                # Current grouping treats the name as the final fallback group.
+                group_names.pop("Uncategorized", None)
 
             for item in _ordered_items(shopping_list):
                 display_name = str(
@@ -210,14 +236,25 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 status = "completed" if completed else "needs_action"
                 entries.append(f"{display_name.lower()}|{status}")
 
-                category_name = self._native_category_name(shopping_list, item)
-                if category_name is None:
-                    category_name = "Uncategorized"
-
-                if category_name not in groups:
-                    groups[category_name] = []
-                    if category_name not in group_order:
-                        group_order.append(category_name)
+                if selected_set is None:
+                    group_key = self._native_category_name(shopping_list, item)
+                    if group_key == "Uncategorized":
+                        group_key = None
+                    if group_key is not None:
+                        group_names.setdefault(group_key, group_key)
+                else:
+                    category = item_category_in_set(
+                        item,
+                        shopping_list.id,
+                        selected_set["id"],
+                        categories,
+                        default_category_id=selected_set["default_category_id"],
+                    )
+                    group_key = (
+                        category.id
+                        if category is not None and category.id in group_names
+                        else None
+                    )
 
                 item_state: dict[str, Any] = {
                     "uid": str(
@@ -237,20 +274,16 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                     item_state["stores"] = sorted(store_names)
                 if product_upc := getattr(item, "product_upc", None):
                     item_state["product_upc"] = product_upc
-                groups[category_name].append(item_state)
+                groups.setdefault(group_key, []).append(item_state)
 
-            if "Uncategorized" in group_order:
-                group_order = [
-                    name for name in group_order if name != "Uncategorized"
-                ] + ["Uncategorized"]
-
+            group_names[None] = "Uncategorized"
             items_by_category = [
                 {
                     "name": category_name,
-                    "items": groups[category_name],
+                    "items": groups[group_key],
                 }
-                for category_name in group_order
-                if groups.get(category_name)
+                for group_key, category_name in group_names.items()
+                if group_key in groups
             ]
 
         items_signature_raw = ",".join(sorted(entries))
@@ -293,15 +326,6 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 items_by_category_raw.encode("utf-8")
             ).hexdigest(),
         }
-
-    def _category_order(self, shopping_list: Any) -> list[str]:
-        """Return AnyList category names in list order."""
-        order: list[str] = []
-        for category in getattr(shopping_list, "categories", []):
-            name = str(getattr(category, "name", "") or "").strip()
-            if name and name not in order:
-                order.append(name)
-        return order
 
     def _native_category_name(self, shopping_list: Any, item: Any) -> str | None:
         """Return the category name AnyList exposes for an item."""

@@ -1,6 +1,7 @@
 """Config flow for AnyList integration."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 import logging
 from typing import Any
@@ -21,10 +22,12 @@ from homeassistant.helpers.selector import (
 )
 
 from . import get_poll_interval
+from .category_catalog import category_sets
 from .client import (
     AnyListAuthError,
     AnyListClient,
     AnyListHTTPError,
+    ShoppingList,
     async_call_with_timeout,
 )
 from .const import (
@@ -32,6 +35,7 @@ from .const import (
     ANYLIST_MAX_POLL_INTERVAL,
     ANYLIST_MIN_POLL_INTERVAL,
     ANYLIST_REQUEST_TIMEOUT,
+    CONF_DASHBOARD_CATEGORY_SETS,
     CONF_MEAL_PLAN_CALENDAR,
     CONF_POLL_INTERVAL,
     CONF_SELECTED_LISTS,
@@ -40,6 +44,9 @@ from .const import (
 from .sync_storage import async_create_client
 
 _LOGGER = logging.getLogger(__name__)
+
+_CATEGORY_GROUPING_LIST = "category_grouping_list"
+_CURRENT_GROUPING = "__current_grouping__"
 
 
 class CannotConnect(Exception):
@@ -320,14 +327,23 @@ class AnyListOptionsFlowHandler(config_entries.OptionsFlow):
 
     def __init__(self) -> None:
         """Initialize options flow."""
-        self._available_lists: list[tuple[str, str]] = []
+        self._grouping_lists: dict[str, ShoppingList] = {}
+        self._grouping_list: ShoppingList
+        self._pending_options: dict[str, Any] = {}
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Manage the options."""
-        errors: dict[str, str] = {}
+        if user_input is not None:
+            options = dict(user_input)
+            if list_id := options.pop(_CATEGORY_GROUPING_LIST, None):
+                self._grouping_list = self._grouping_lists[list_id]
+                self._pending_options = options
+                return await self.async_step_category_grouping()
+            return self._save_options(options)
 
+        lists: list[ShoppingList] = []
         runtime_data = getattr(self.config_entry, "runtime_data", None)
         if runtime_data is not None:
             try:
@@ -336,30 +352,19 @@ class AnyListOptionsFlowHandler(config_entries.OptionsFlow):
                     runtime_data.client.get_lists,
                     timeout=ANYLIST_REQUEST_TIMEOUT,
                 )
-                self._available_lists = [(lst.id, lst.name) for lst in lists]
             except Exception as err:
                 _LOGGER.warning("Failed to fetch AnyList lists for options: %s", err)
 
-        if user_input is not None:
-            options = dict(user_input)
-            # The list selector is hidden when lists cannot be fetched.
-            if CONF_SELECTED_LISTS not in options:
-                selected_lists = _entry_option(self.config_entry, CONF_SELECTED_LISTS)
-                if selected_lists is not None:
-                    options[CONF_SELECTED_LISTS] = selected_lists
-            return self.async_create_entry(title="", data=options)
-
-        # Build list options
         list_options: list[SelectOptionDict] = [
-            SelectOptionDict(value=list_id, label=list_name)
-            for list_id, list_name in self._available_lists
+            SelectOptionDict(value=shopping_list.id, label=shopping_list.name)
+            for shopping_list in lists
         ]
 
         # Get current selections
         current_selected = _entry_option(self.config_entry, CONF_SELECTED_LISTS, [])
         # If no lists were previously selected, default to all
-        if not current_selected and self._available_lists:
-            current_selected = [list_id for list_id, _ in self._available_lists]
+        if not current_selected and lists:
+            current_selected = [shopping_list.id for shopping_list in lists]
 
         schema_dict: dict[Any, Any] = {}
 
@@ -385,8 +390,84 @@ class AnyListOptionsFlowHandler(config_entries.OptionsFlow):
             default=get_poll_interval(self.config_entry),
         )] = _poll_interval_selector()
 
+        configured_grouping = self.config_entry.options.get(
+            CONF_DASHBOARD_CATEGORY_SETS, {}
+        )
+        self._grouping_lists = {
+            shopping_list.id: shopping_list
+            for shopping_list in lists
+            if shopping_list.id in configured_grouping
+            or len(category_sets(shopping_list)) > 1
+        }
+        if self._grouping_lists:
+            schema_dict[vol.Optional(_CATEGORY_GROUPING_LIST)] = SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        option
+                        for option in list_options
+                        if option["value"] in self._grouping_lists
+                    ],
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            )
+
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(schema_dict),
-            errors=errors,
         )
+
+    async def async_step_category_grouping(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose the category set to display for one shopping list."""
+        shopping_list = self._grouping_list
+        grouping = dict(self.config_entry.options.get(CONF_DASHBOARD_CATEGORY_SETS, {}))
+        if user_input is not None:
+            category_set_id = user_input["category_set"]
+            if category_set_id == _CURRENT_GROUPING:
+                grouping.pop(shopping_list.id, None)
+            else:
+                grouping[shopping_list.id] = category_set_id
+            return self._save_options({
+                **self._pending_options,
+                CONF_DASHBOARD_CATEGORY_SETS: grouping,
+            })
+
+        sets = category_sets(shopping_list)
+        current_grouping_label = "Current grouping"
+        names = Counter(category_set["name"] for category_set in sets)
+        names[current_grouping_label] += 1
+        choices = [
+            SelectOptionDict(value=_CURRENT_GROUPING, label=current_grouping_label)
+        ]
+        for category_set in sets:
+            category_set_id = category_set["id"]
+            name = category_set["name"]
+            label = name or category_set_id
+            if name and names[name] > 1:
+                label = f"{name} ({category_set_id})"
+            choices.append(SelectOptionDict(value=category_set_id, label=label))
+
+        current = grouping.get(shopping_list.id)
+        if current not in {choice["value"] for choice in choices}:
+            current = _CURRENT_GROUPING
+        return self.async_show_form(
+            step_id="category_grouping",
+            description_placeholders={"list_name": shopping_list.name},
+            data_schema=vol.Schema({
+                vol.Required("category_set", default=current): SelectSelector(
+                    SelectSelectorConfig(
+                        options=choices, mode=SelectSelectorMode.DROPDOWN
+                    )
+                ),
+            }),
+        )
+
+    def _save_options(self, options: dict[str, Any]) -> ConfigFlowResult:
+        """Save the form values alongside options that the form did not edit."""
+        updated = {**self.config_entry.options, **options}
+        if CONF_SELECTED_LISTS not in updated:
+            selected_lists = _entry_option(self.config_entry, CONF_SELECTED_LISTS)
+            if selected_lists is not None:
+                updated[CONF_SELECTED_LISTS] = selected_lists
+        return self.async_create_entry(title="", data=updated)
