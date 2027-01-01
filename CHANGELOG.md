@@ -3,7 +3,8 @@
 ## 0.17.0 - 2027-01-01
 
 - Choose which AnyList category set groups a shopping list on your Home
-  Assistant dashboard. Each list keeps its current grouping by default.
+  Assistant dashboard. The dashboard uses that set's saved assignments and
+  category order. Each list keeps its current grouping by default.
 
 Thanks to @jkidd1066 for pointing out AnyList's category sets and suggesting
 this feature. [Issue #31](https://github.com/moryoav/ha-anylist/issues/31)

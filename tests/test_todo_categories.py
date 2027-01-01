@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.anylist import client as client_module
+from custom_components.anylist.const import CONF_DASHBOARD_CATEGORY_SETS
 from custom_components.anylist.todo import AnyListTodoEntity
 
 
@@ -33,6 +34,39 @@ def category_entity() -> tuple[AnyListTodoEntity, SimpleNamespace]:
     entity._list_id = shopping_list.id
     entity.coordinator = SimpleNamespace(data={"lists": [shopping_list]})
     return entity, shopping_list
+
+
+def test_selected_set_keeps_named_category_separate_from_uncategorized(category_entity):
+    """Keep a real Uncategorized category in order ahead of the fallback group."""
+    entity, shopping_list = category_entity
+    entity._config_entry.options[CONF_DASHBOARD_CATEGORY_SETS] = {"list-1": "group-1"}
+    shopping_list.categories.insert(
+        0,
+        client_module.ListCategory(
+            "named-uncategorized", "list-1", "group-1", "Uncategorized", "custom"
+        ),
+    )
+    shopping_list.items = [
+        client_module.ListItem("unassigned", "list-1", "Unassigned item"),
+        client_module.ListItem("milk", "list-1", "Milk", category="dairy"),
+        client_module.ListItem(
+            "assigned", "list-1", "Assigned item",
+            category_assignments=[
+                client_module.ItemCategoryAssignment(
+                    "assignment-1", "group-1", "named-uncategorized"
+                ),
+            ],
+        ),
+    ]
+
+    groups = entity.extra_state_attributes["items_by_category"]
+    assert [
+        (group["name"], [item["uid"] for item in group["items"]]) for group in groups
+    ] == [
+        ("Uncategorized", ["assigned"]),
+        ("Dairy", ["milk"]),
+        ("Uncategorized", ["unassigned"]),
+    ]
 
 
 @pytest.mark.parametrize("is_checked", [False, True])
