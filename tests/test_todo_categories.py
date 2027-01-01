@@ -29,6 +29,7 @@ def category_entity() -> tuple[AnyListTodoEntity, SimpleNamespace]:
     )
     # These properties need no HA lifecycle or client/network operations.
     entity = object.__new__(AnyListTodoEntity)
+    entity._config_entry = SimpleNamespace(options={})
     entity._list_id = shopping_list.id
     entity.coordinator = SimpleNamespace(data={"lists": [shopping_list]})
     return entity, shopping_list

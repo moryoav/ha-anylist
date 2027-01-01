@@ -12,6 +12,7 @@ from homeassistant.components.todo import TodoItem, TodoItemStatus
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceEntryType
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -28,8 +29,13 @@ from custom_components.anylist import (
 from custom_components.anylist.client import (
     AnyListAuthError,
     AnyListError,
+    CategorySet,
     FavouriteItem,
     FavouritesList,
+    ItemCategoryAssignment,
+    ListCategory,
+    ListItem,
+    ShoppingList,
 )
 from custom_components.anylist.const import (
     ANYLIST_DEFAULT_POLL_INTERVAL,
@@ -45,6 +51,7 @@ from custom_components.anylist.const import (
     ATTR_QUERY,
     ATTR_RECIPE_NAME,
     ATTR_SCALE_FACTOR,
+    CONF_DASHBOARD_CATEGORY_SETS,
     CONF_MEAL_PLAN_CALENDAR,
     CONF_POLL_INTERVAL,
     CONF_SELECTED_LISTS,
@@ -140,6 +147,75 @@ async def test_setup_entry_creates_todo_entity_and_unloads(
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert getattr(entry, "runtime_data", None) is None
+
+
+async def test_options_regroup_the_todo_entity_after_reload(hass: HomeAssistant) -> None:
+    """Show the selected set's assignments and category order in the existing entity."""
+    aisle = ItemCategoryAssignment("assignment-1", "store", "aisle-5")
+    condiments = ItemCategoryAssignment("assignment-2", "grocery", "condiments")
+    shopping_list = ShoppingList(
+        "list-1", "Groceries",
+        items=[
+            ListItem(
+                "item-1", "list-1", "Tomato Paste", product_upc="000123",
+                category_assignment=aisle, category_assignments=[aisle, condiments],
+            ),
+            ListItem("item-2", "list-1", "Milk", is_checked=True, category="dairy"),
+            ListItem("item-3", "list-1", "Sponge", category_assignment=aisle),
+        ],
+        categories=[
+            ListCategory("aisle-5", "list-1", "store", "Aisle 5", "aisle-5"),
+            ListCategory("dairy", "list-1", "grocery", "Dairy", "dairy"),
+            ListCategory("condiments", "list-1", "grocery", "Condiments & Dressings", "condiments"),
+            ListCategory("other", "list-1", "grocery", "Other", "other"),
+        ],
+        category_sets=[
+            CategorySet("store", "list-1", "Store layout"),
+            CategorySet("grocery", "list-1", "Default Grocery", "other"),
+        ],
+    )
+    entry = _mock_entry()
+    entry.add_to_hass(hass)
+    client = FakeAnyListClient(lists=[shopping_list])
+
+    with patch("custom_components.anylist.AnyListClient.login", return_value=client):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        entity = "todo.anylist_groceries"
+        before = hass.states.get(entity).attributes
+        assert [group["name"] for group in before["items_by_category"]] == ["Aisle 5", "Dairy"]
+
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"category_grouping_list": "list-1"}
+        )
+        assert result["step_id"] == "category_grouping"
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"category_set": "grocery"}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.options[CONF_DASHBOARD_CATEGORY_SETS] == {"list-1": "grocery"}
+    after = hass.states.get(entity).attributes
+    assert [(group["name"], group["items"][0]["name"]) for group in after["items_by_category"]] == [
+        ("Dairy", "Milk"),
+        ("Condiments & Dressings", "Tomato Paste"),
+        ("Other", "Sponge"),
+    ]
+    assert after["items_by_category"][1]["items"][0]["product_upc"] == "000123"
+    assert after["items_by_category_signature"] != before["items_by_category_signature"]
+    assert after["items_signature"] == before["items_signature"]
+
+    shopping_list.category_sets.pop()
+    shopping_list.categories = [shopping_list.categories[0]]
+    await entry.runtime_data.coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    groups = hass.states.get(entity).attributes["items_by_category"]
+    assert groups[0]["name"] == "Aisle 5"
+    assert [item["name"] for item in groups[0]["items"]] == ["Tomato Paste", "Sponge"]
 
 
 async def test_setup_entry_uses_configured_poll_interval(

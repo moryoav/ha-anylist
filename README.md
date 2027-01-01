@@ -109,6 +109,16 @@ including empty categories, with its ID, name, match ID, category set ID and
 name, and item counts. It updates with the list's normal refresh. Use
 `anylist.get_categories` when an automation needs a fresh catalog or set details.
 
+### Dashboard Category Grouping
+
+For a list with multiple category sets, open the AnyList integration's options
+and choose the list under **Configure dashboard grouping for**. Select its
+**Dashboard category set** on the next screen. For example, select **Default
+Grocery** for your kitchen dashboard while using a store's aisle layout in the
+AnyList app. Home Assistant groups
+`items_by_category` using the assignments and category order of the chosen set.
+**Current grouping** is the default and also applies if the selected set is deleted.
+
 ### List Setting Entities
 
 Each shopping list device has two select entities that mirror settings from the AnyList app:

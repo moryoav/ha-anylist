@@ -29,6 +29,7 @@ from .category import (
 from .category_catalog import (
     CategorySelectionError,
     category_sets,
+    item_category_in_set,
     list_categories,
     select_category,
     serialize_categories,
@@ -50,7 +51,7 @@ from .client import (
     inserts_new_items_at_top,
     new_store_ids,
 )
-from .const import ANYLIST_REQUEST_TIMEOUT, DOMAIN
+from .const import ANYLIST_REQUEST_TIMEOUT, CONF_DASHBOARD_CATEGORY_SETS, DOMAIN
 from .entity import AnyListListEntity, find_shopping_list, selected_list_ids
 from .sync_storage import PendingCreation
 
@@ -194,7 +195,25 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
 
         if shopping_list is not None:
             groups: dict[str, list[dict[str, Any]]] = {}
-            group_order = self._category_order(shopping_list)
+            category_set_id = self._config_entry.options.get(
+                CONF_DASHBOARD_CATEGORY_SETS, {}
+            ).get(self._list_id)
+            selected_set = None
+            if category_set_id is not None:
+                selected_set = next(
+                    (
+                        category_set
+                        for category_set in category_sets(shopping_list)
+                        if category_set["id"] == category_set_id
+                    ),
+                    None,
+                )
+            categories = (
+                list_categories(shopping_list, selected_set["id"])
+                if selected_set is not None
+                else getattr(shopping_list, "categories", [])
+            )
+            group_order = self._category_order(categories)
 
             for item in _ordered_items(shopping_list):
                 display_name = str(
@@ -210,8 +229,20 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
                 status = "completed" if completed else "needs_action"
                 entries.append(f"{display_name.lower()}|{status}")
 
-                category_name = self._native_category_name(shopping_list, item)
-                if category_name is None:
+                if selected_set is None:
+                    category_name = self._native_category_name(shopping_list, item)
+                else:
+                    category = item_category_in_set(
+                        item,
+                        shopping_list.id,
+                        selected_set["id"],
+                        categories,
+                        default_category_id=selected_set["default_category_id"],
+                    )
+                    category_name = (
+                        category.name.strip() if category is not None else None
+                    )
+                if not category_name:
                     category_name = "Uncategorized"
 
                 if category_name not in groups:
@@ -294,10 +325,10 @@ class AnyListTodoEntity(AnyListListEntity, TodoListEntity):
             ).hexdigest(),
         }
 
-    def _category_order(self, shopping_list: Any) -> list[str]:
-        """Return AnyList category names in list order."""
+    def _category_order(self, categories: list[Any]) -> list[str]:
+        """Return category names in configured order."""
         order: list[str] = []
-        for category in getattr(shopping_list, "categories", []):
+        for category in categories:
             name = str(getattr(category, "name", "") or "").strip()
             if name and name not in order:
                 order.append(name)

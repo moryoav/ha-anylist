@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -12,9 +13,15 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.anylist.client import AnyListAuthError, AnyListHTTPError
+from custom_components.anylist.client import (
+    AnyListAuthError,
+    AnyListHTTPError,
+    CategorySet,
+    ShoppingList,
+)
 from custom_components.anylist.const import (
     ANYLIST_DEFAULT_POLL_INTERVAL,
+    CONF_DASHBOARD_CATEGORY_SETS,
     CONF_MEAL_PLAN_CALENDAR,
     CONF_POLL_INTERVAL,
     CONF_SELECTED_LISTS,
@@ -210,6 +217,46 @@ async def test_options_flow_success(hass: HomeAssistant) -> None:
     }
 
 
+async def test_options_flow_category_set_is_scoped_to_the_chosen_list(
+    hass: HomeAssistant,
+) -> None:
+    """Validate the set for the chosen list and reset only that list's preference."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=USER_INPUT,
+        options={CONF_DASHBOARD_CATEGORY_SETS: {"list-1": "removed", "list-2": "store"}},
+        unique_id="user-1",
+    )
+    entry.add_to_hass(hass)
+    grocery_list = ShoppingList(
+        "list-1", "Groceries",
+        category_sets=[CategorySet("general", "list-1", "Default Grocery")],
+    )
+    second_list = ShoppingList(
+        "list-2", "Second list",
+        category_sets=[CategorySet("store", "list-2", "Store layout")],
+    )
+    entry.runtime_data = SimpleNamespace(
+        client=FakeAnyListClient(lists=[grocery_list, second_list])
+    )
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"category_grouping_list": "list-1"}
+    )
+    assert result["step_id"] == "category_grouping"
+    category_set_field = next(iter(result["data_schema"].schema))
+    assert category_set_field.default() == "__current_grouping__"
+    with pytest.raises(InvalidData):
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], {"category_set": "store"}
+        )
+
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_DASHBOARD_CATEGORY_SETS] == {"list-2": "store"}
+
+
 @pytest.mark.parametrize(
     ("stored", "expected"),
     [(None, 60), (300, 300), (1, 60), (99999, 3600), ("invalid", 60)],
@@ -264,10 +311,11 @@ async def test_poll_interval_change_preserves_unavailable_lists(
 ) -> None:
     """Changing the interval while offline must retain the selected lists."""
     settings = {CONF_SELECTED_LISTS: ["list-1"], CONF_MEAL_PLAN_CALENDAR: True}
+    grouping = {CONF_DASHBOARD_CATEGORY_SETS: {"list-1": "general"}}
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={**USER_INPUT, **settings} if legacy else USER_INPUT,
-        options={} if legacy else settings,
+        options=grouping if legacy else {**settings, **grouping},
         unique_id="user-1",
     )
     entry.add_to_hass(hass)
@@ -283,7 +331,7 @@ async def test_poll_interval_change_preserves_unavailable_lists(
         )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["data"] == {**settings, CONF_POLL_INTERVAL: 300}
+    assert result["data"] == {**settings, **grouping, CONF_POLL_INTERVAL: 300}
 
 
 async def test_options_flow_handles_list_fetch_failure(hass: HomeAssistant) -> None:

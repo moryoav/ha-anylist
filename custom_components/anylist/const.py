@@ -7,6 +7,7 @@ CONF_PASSWORD = "password"
 CONF_MEAL_PLAN_CALENDAR = "meal_plan_calendar"
 CONF_SELECTED_LISTS = "selected_lists"
 CONF_POLL_INTERVAL = "poll_interval"
+CONF_DASHBOARD_CATEGORY_SETS = "dashboard_category_sets"
 
 # Data keys
 DATA_CLIENT = "client"

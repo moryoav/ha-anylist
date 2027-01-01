@@ -133,7 +133,7 @@ def item_category(
         ),
         None,
     )
-    return _item_category_in_set(
+    return item_category_in_set(
         item,
         shopping_list.id,
         category_set_id,
@@ -143,7 +143,7 @@ def item_category(
     )
 
 
-def _item_category_in_set(
+def item_category_in_set(
     item: Any,
     list_id: str,
     category_set_id: str,
@@ -206,7 +206,7 @@ def serialize_categories(
                 getattr(item, "is_checked", False) or getattr(item, "completed", False)
             )
             for value in sets:
-                category = _item_category_in_set(
+                category = item_category_in_set(
                     item,
                     shopping_list.id,
                     value["id"],
